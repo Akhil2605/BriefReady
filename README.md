@@ -16,18 +16,18 @@ Every requirement listed as confirmed must be backed by an exact verbatim quotat
 
 ## Key Features
 
-- **Request Analyzer**: Multiline client request input with live character counter, sample request loader, clear/reset controls, input validation, and duplicate-submit protection.
-- **Original Request Evidence Panel**: Preserves the unmodified client request and highlights verbatim quotations linked to confirmed requirements and unclear phrases.
+- **Request Analyzer**: Multiline client request input with live character counter, sample request loader, clear/reset controls, input validation, duplicate-submit protection, and live stage progress during streaming.
+- **Original Request Evidence Panel**: Preserves the unmodified client request cleanly at rest and highlights verbatim quotations on click when inspecting confirmed requirements or unclear phrases.
 - **Four-Lens Analysis**:
   1. **Confirmed Requirements** — Explicitly stated scope with verbatim evidence quotation and explanation (`Client Provided`).
   2. **Unclear Statements** — Ambiguous words or phrases with why they are unclear and what needs defining.
   3. **Missing Information** — Domain-relevant gaps (pages, integrations, target audience, timeline, budget, content owner, acceptance criteria) prioritized by impact (`AI Suggested`).
   4. **Decisions Pending** — Open architectural, design, and scope sign-offs awaiting approval (`Awaiting Confirmation`).
-- **Scope Risks & Optional External Research**: Identifies concrete delivery risks and optionally runs Google Search grounding when technical standards or third-party integrations require verification, displaying retrieved URLs and timestamps separately (`External Reference`).
+- **Scope Risks & Automatic External Research**: Identifies concrete delivery risks and automatically queries Google Search grounding behind the scenes when technical standards or third-party integrations require verification (with a 5-minute 429 cooldown circuit breaker), displaying retrieved URLs and timestamps separately (`External Reference`).
 - **Editable 13-Field Project Brief**: Structured brief where `"Not specified"` marks absent details, user edits are preserved across sections, and individual sections can be regenerated independently.
 - **Deliverables Checklist**: Interactive checklist tailored to the project type with progress tracking, inline editing, adding, deleting, and copy export.
 - **Client Clarification Questions**: Prioritized (`Critical`, `Important`, `Optional`) questions linked to specific gaps, editable inline, with single-question and copy-all actions.
-- **Deterministic Python Validation & Fallback Engine**: Verifies verbatim evidence quotations, strips unstated assumptions (timelines, budgets, tech stacks), deduplicates entries, and provides a transparent rule-based fallback if the Gemini API key is missing, quota is reached, or network fails.
+- **Deterministic Python Validation & Industry-Neutral Fallback**: Verifies verbatim evidence quotations, strips unstated assumptions (industries, timelines, budgets, tech stacks), deduplicates entries, and provides explicit user-triggered offline fallback (`use_fallback: true`) if the AI service errors or times out rather than silently masking failures.
 
 ---
 
@@ -35,31 +35,32 @@ Every requirement listed as confirmed must be backed by an exact verbatim quotat
 
 - **Frontend**: React 19, TypeScript, Vite, Tailwind CSS v4, Lucide icons (`lucide-react`).
 - **Backend**: Python 3, Flask 3, Pydantic v2, Flask-CORS, Gunicorn.
-- **AI Engine**: Google GenAI Python SDK (`google-genai >= 3.5.0`) using the **Interactions API** (`client.interactions.create`) with structured JSON output (`response_format`), configurable `thinking_level`, `store=False` for privacy, and optional `google_search` grounding.
-- **Validation Layer**: Pure-Python verification (`backend/validator.py`) enforcing verbatim quote matching, assumption stripping, duplicate removal, and brief integrity checks.
+- **AI Engine**: Google GenAI Python SDK (`google-genai >= 3.5.0`) using the **Interactions API** (`client.interactions.create`, `stream=True`) with slim structured JSON schema output (`SlimGeminiExtractionOutput`), `thinking_level=low` on `gemini-3.5-flash-lite`, `max_output_tokens=6144`, `store=False` for privacy, and automatic `google_search` grounding when relevant.
+- **Validation Layer**: Pure-Python verification (`backend/validator.py`) enforcing verbatim quote matching, unstated industry/tech/date guards, deduplication, and brief integrity checks.
 
 ```
-┌───────────────────────────┐       HTTP / JSON       ┌──────────────────────────────────┐
+┌───────────────────────────┐       HTTP / SSE        ┌──────────────────────────────────┐
 │  React + TypeScript SPA   │ ──────────────────────► │         Flask REST API           │
 │  (frontend/src/)          │                         │         (backend/app.py)         │
-│  • Request Analyzer       │ ◄────────────────────── │  • POST /api/analyze             │
+│  • Request Analyzer       │ ◄────────────────────── │  • POST /api/analyze/stream      │
+│  • Progressive Findings   │                         │  • POST /api/analyze             │
 │  • Evidence Highlighter   │                         │  • POST /api/regenerate-section  │
 │  • 13-Field Brief Editor  │                         │  • GET  /api/health              │
-│  • Checklist & Questions  │                         └───────────────┬──────────────────┘
-└───────────────────────────┘                                         │
+└───────────────────────────┘                         └───────────────┬──────────────────┘
+                                                                      │
                                              ┌────────────────────────┴────────────────────────┐
                                              ▼                                                 ▼
                             ┌──────────────────────────────────┐             ┌──────────────────────────────────┐
                             │   Gemini Interactions Service    │             │     Python Validation Engine     │
                             │   (backend/gemini_service.py)    │────────────►│     (backend/validator.py)       │
-                            │   • Structured JSON schema       │             │     • Verbatim quote matching    │
-                            │   • Configurable thinking_level  │             │     • Unstated tech/date guard   │
-                            │   • Optional Google Search       │             │     • Deduplication & labels     │
+                            │   • Streamed slim JSON schema    │             │     • Verbatim quote matching    │
+                            │   • Low thinking latency budget  │             │     • Industry/tech/date guard   │
+                            │   • Auto Google Search + 429 CB  │             │     • Deduplication & labels     │
                             └────────────────┬─────────────────┘             └──────────────────────────────────┘
-                                             │ On missing key / quota / timeout / network error
+                                             │ Explicit error on failure + user-triggered offline review
                                              ▼
                             ┌──────────────────────────────────┐
-                            │   Deterministic Fallback Engine  │
+                            │  Industry-Neutral Fallback Engine│
                             │   (backend/fallback_engine.py)   │
                             └──────────────────────────────────┘
 ```
@@ -69,9 +70,9 @@ Every requirement listed as confirmed must be backed by an exact verbatim quotat
 ## How Gemini Is Used & How External Data Is Handled
 
 1. **Primary Source of Truth**: Only the pasted client request is treated as confirmed client scope.
-2. **Gemini Reasoning (`GEMINI_MODEL`)**: Uses `gemini-4-hydrogen` by default via `client.interactions.create(...)` with `store=False` and structured JSON schema enforcement (`GeminiExtractionOutput`).
-3. **Optional Web Research**: Disabled by default per request. When explicitly toggled on by the user (and `ENABLE_WEB_RESEARCH=true`), Gemini may execute Google Search grounding. Retrieved sources are parsed from `url_citation` annotations and displayed in a dedicated **External references** section (`External Reference`) with source title, URL, cited snippet, and retrieval timestamp—never silently merged into confirmed client requirements.
-4. **Validation & Fallback**: Every Gemini response is checked by `backend/validator.py`. Any confirmed requirement lacking a real substring match in the original request or introducing unstated tech stacks/budgets/deadlines is automatically downgraded to `Pending Decisions` or `Unclear Statements`. If Gemini is unavailable, `backend/fallback_engine.py` runs transparently and labels the output `Fallback Engine`.
+2. **Gemini Reasoning (`GEMINI_MODEL`)**: Uses `gemini-3.5-flash-lite` with `thinking_level=low` by default via `client.interactions.create(..., stream=True, store=False)` and slim structured JSON schema enforcement (`SlimGeminiExtractionOutput`, hydrated cleanly into 13-field briefs and lists).
+3. **Automatic Web Research**: Enabled by default (`ENABLE_WEB_RESEARCH=true`) when requests mention integrations, APIs, payment gateways, or compliance standards. Retrieved sources are parsed from `url_citation` annotations and displayed separately (`External Reference`) without polluting confirmed requirements; HTTP 429 search quota responses trigger a fast 5-minute cooldown skip.
+4. **Validation & Explicit Error Handling**: Every Gemini response is checked by `backend/validator.py`. Any confirmed requirement lacking a real substring match or introducing unstated industry verticals, tech stacks, budgets, or deadlines is automatically downgraded to `Pending Decisions` or `Unclear Statements`. API timeouts and rate limits return explicit errors with Retry and Basic Offline Review options rather than silently masking failures.
 
 ---
 
@@ -81,8 +82,8 @@ Copy `.env.example` to `.env` for local development (never commit `.env`):
 
 ```env
 GEMINI_API_KEY=your_key_here
-GEMINI_MODEL=gemini-4-hydrogen
-GEMINI_THINKING_LEVEL=medium
+GEMINI_MODEL=gemini-3.5-flash-lite
+GEMINI_THINKING_LEVEL=low
 FLASK_ENV=development
 PORT=5000
 ENABLE_WEB_RESEARCH=true
@@ -144,12 +145,12 @@ This repository includes `render.yaml` and `Procfile` configured for a single Py
 2. Create a new **Web Service** (or Blueprint) in Render pointing to the GitHub repository.
 3. Verify settings (or load automatically from `render.yaml`):
    - **Build Command**: `cd frontend && npm ci && npm run build && cd .. && pip install -r requirements.txt`
-   - **Start Command**: `gunicorn backend.app:app --bind 0.0.0.0:$PORT --timeout 120 --workers 2 --threads 2`
+   - **Start Command**: `gunicorn backend.app:app --bind 0.0.0.0:$PORT --timeout 120 --workers 2 --threads 4`
    - **Health Check Path**: `/api/health`
 4. Under **Environment → Environment Variables** in Render, add:
    - `GEMINI_API_KEY`: `<your Google AI Studio Gemini API key>` (secret)
-   - `GEMINI_MODEL`: `gemini-4-hydrogen`
-   - `GEMINI_THINKING_LEVEL`: `medium`
+   - `GEMINI_MODEL`: `gemini-3.5-flash-lite`
+   - `GEMINI_THINKING_LEVEL`: `low`
    - `FLASK_ENV`: `production`
    - `ENABLE_WEB_RESEARCH`: `true`
 5. Deploy and verify `/api/health` returns `"ai_configured": true` without exposing any secret values.

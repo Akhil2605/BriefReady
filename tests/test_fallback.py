@@ -1,72 +1,68 @@
-"""Tests covering the 4 benchmark client request scenarios via fallback engine."""
+"""Tests covering the 5 benchmark requests and industry-neutral fallback behavior."""
 
 from backend.fallback_engine import run_fallback_analysis
 
 
-def test_scenario_1_vague_website():
-    req = "Build a modern website quickly. It should look attractive and be easy to use."
+def test_benchmark_1_generic_ecommerce_no_clothing_assumption():
+    req = "Create an e-commerce website."
     res = run_fallback_analysis(req)
 
     assert res.metadata.engine == "fallback"
-    assert "website" in res.project_type.lower()
-    assert any("website" in c.evidence_quote.lower() for c in res.confirmed_requirements)
+    assert "e-commerce" in res.project_type.lower()
+    assert any("e-commerce website" in c.evidence_quote.lower() for c in res.confirmed_requirements)
 
-    unclear_phrases = {u.phrase.lower() for u in res.unclear_statements}
-    assert "modern" in unclear_phrases
-    assert "quickly" in unclear_phrases
-    assert "attractive" in unclear_phrases
-    assert "easy to use" in unclear_phrases
-
-    missing_topics = " ".join(m.topic.lower() for m in res.missing_information)
-    assert "page" in missing_topics
-    assert "deadline" in missing_topics or "timeline" in missing_topics
-    assert "content" in missing_topics
-    assert "Not specified" in res.project_brief.timeline
+    # Critical check: NEVER invent "clothing" or unmentioned vertical for generic e-commerce!
+    full_dump = res.model_dump_json().lower()
+    assert "clothing" not in full_dump
+    assert "apparel" not in full_dump
 
 
-def test_scenario_2_ecommerce_clothing():
-    req = (
-        "Create an e-commerce website for clothing. Users should browse products, "
-        "add products to their cart and purchase them. Deliver within two months."
-    )
+def test_benchmark_2_online_clothing_store_login_upi():
+    req = "Create an online clothing store with customer login and UPI payments."
     res = run_fallback_analysis(req)
 
-    assert "e-commerce" in res.project_type.lower()
-    assert "two months" in res.project_brief.timeline.lower()
     confirmed_text = " ".join(c.requirement.lower() for c in res.confirmed_requirements)
-    assert "clothing" in confirmed_text or "e-commerce" in confirmed_text
-    assert "browse products" in confirmed_text
+    assert "clothing" in confirmed_text or "store" in confirmed_text
+    assert "customer login" in confirmed_text
+    assert "upi" in confirmed_text
+    for item in res.confirmed_requirements:
+        assert item.evidence_quote.lower() in req.lower()
+
+
+def test_benchmark_3_hospital_management_system():
+    req = "Build a hospital management system with doctor and patient dashboards."
+    res = run_fallback_analysis(req)
+
+    assert "healthcare" in res.project_type.lower()
+    confirmed_text = " ".join(c.requirement.lower() for c in res.confirmed_requirements)
+    assert "hospital management system" in confirmed_text
+    assert "doctor" in confirmed_text
+    assert "patient" in confirmed_text
 
     missing_topics = " ".join(m.topic.lower() for m in res.missing_information)
-    assert "payment" in missing_topics
-    assert "shipping" in missing_topics or "delivery" in missing_topics
-    assert "admin" in missing_topics or "inventory" in missing_topics
+    assert "privacy" in missing_topics or "compliance" in missing_topics
+    assert "module" in missing_topics or "clinical" in missing_topics
 
 
-def test_scenario_3_student_attendance():
-    req = (
-        "Develop a student attendance platform. Teachers can mark attendance, "
-        "students can view records and administrators can generate monthly reports."
-    )
+def test_benchmark_4_student_attendance_python_sqlite():
+    req = "Develop a student attendance management application using Python and SQLite."
     res = run_fallback_analysis(req)
 
     assert "educational" in res.project_type.lower()
     confirmed_text = " ".join(c.requirement.lower() for c in res.confirmed_requirements)
-    assert "mark attendance" in confirmed_text
-    assert "view records" in confirmed_text
-    assert "generate monthly reports" in confirmed_text
-    assert len(res.pending_decisions) >= 2
-    assert "Not specified" in res.project_brief.timeline
+    assert "student attendance" in confirmed_text
+    assert "python" in confirmed_text
+    assert "sqlite" in confirmed_text
+    assert "python" in res.project_brief.technical_requirements.lower()
+    assert "sqlite" in res.project_brief.technical_requirements.lower()
 
 
-def test_scenario_4_detailed_request_no_invented_requirements():
-    req = (
-        "Build a patient appointment portal for DentalCare Clinic. Patients can book slots "
-        "and receive email reminders via SendGrid. Staff can confirm or reschedule bookings. "
-        "Launch by November 15, 2026 using Stripe for booking deposits."
-    )
+def test_benchmark_5_create_website():
+    req = "Create a website."
     res = run_fallback_analysis(req)
 
-    # Every confirmed item must have an exact quote in original_request
-    for item in res.confirmed_requirements:
-        assert item.evidence_quote.lower() in req.lower()
+    assert len(res.confirmed_requirements) == 1
+    assert res.confirmed_requirements[0].evidence_quote.lower() == "website"
+    assert "Not specified" in res.project_brief.timeline
+    assert "Not specified" in res.project_brief.required_pages_or_modules
+    assert "Not specified" in res.project_brief.technical_requirements

@@ -1,4 +1,4 @@
-import { CheckCircle2, HelpCircle, AlertTriangle, ArrowDown } from "lucide-react";
+import { ArrowDown } from "lucide-react";
 
 interface LandingIntroProps {
   onStartReviewing: () => void;
@@ -34,38 +34,6 @@ export function LandingIntro({ onStartReviewing, onTrySample }: LandingIntroProp
               <span>Load Sample Request</span>
             </button>
           </div>
-
-          <dl className="mt-8 grid grid-cols-1 gap-4 sm:grid-cols-3">
-            <div className="pt-3 br-row-divider">
-              <dt className="flex items-center gap-2 text-sm font-semibold" style={{ color: "var(--color-confirmed-ink)" }}>
-                <CheckCircle2 size={16} strokeWidth={1.5} aria-hidden="true" />
-                <span>Confirmed</span>
-              </dt>
-              <dd className="mt-1 text-sm" style={{ color: "var(--color-ink-secondary)" }}>
-                Backed by an exact quotation from the request.
-              </dd>
-            </div>
-
-            <div className="pt-3 br-row-divider">
-              <dt className="flex items-center gap-2 text-sm font-semibold" style={{ color: "var(--color-unclear-ink)" }}>
-                <HelpCircle size={16} strokeWidth={1.5} aria-hidden="true" />
-                <span>Unclear</span>
-              </dt>
-              <dd className="mt-1 text-sm" style={{ color: "var(--color-ink-secondary)" }}>
-                Subjective adjectives flagged for measurable scope.
-              </dd>
-            </div>
-
-            <div className="pt-3 br-row-divider">
-              <dt className="flex items-center gap-2 text-sm font-semibold" style={{ color: "var(--color-missing-ink)" }}>
-                <AlertTriangle size={16} strokeWidth={1.5} aria-hidden="true" />
-                <span>Missing</span>
-              </dt>
-              <dd className="mt-1 text-sm" style={{ color: "var(--color-ink-secondary)" }}>
-                Absent deliverables, dates, and pending decisions.
-              </dd>
-            </div>
-          </dl>
         </div>
 
         {/* Realistic Preview of BriefReady Output */}
@@ -88,9 +56,7 @@ export function LandingIntro({ onStartReviewing, onTrySample }: LandingIntroProp
               className="p-3 rounded-md text-sm leading-relaxed"
               style={{ backgroundColor: "var(--color-surface-raised)", color: "var(--color-ink)" }}
             >
-              “Build a <mark className="br-quote-mark">modern</mark>{" "}
-              <mark className="br-quote-mark br-quote-mark-active">website</mark>{" "}
-              <mark className="br-quote-mark">quickly</mark>. It should look attractive and be easy to use.”
+              “Build a modern website quickly. It should look attractive and be easy to use.”
             </p>
           </div>
 

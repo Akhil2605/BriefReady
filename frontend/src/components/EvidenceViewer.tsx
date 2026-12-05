@@ -26,7 +26,9 @@ function buildHighlightedSegments(
       const isActive =
         activeQuote !== null &&
         item.quote.trim().toLowerCase() === activeQuote.trim().toLowerCase();
-      ranges.push({ start: item.start_index, end: item.end_index, active: isActive });
+      if (isActive) {
+        ranges.push({ start: item.start_index, end: item.end_index, active: true });
+      }
     }
   }
 

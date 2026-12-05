@@ -1,19 +1,31 @@
-"""Flask API endpoint tests covering validation, health, analysis, and error fallback."""
+"""Flask REST & SSE endpoint tests covering validation, streaming, explicit errors, and fallback."""
 
 from backend.app import create_app
 from backend.config import AppConfig
 from backend.fallback_engine import run_fallback_analysis
-from backend.gemini_service import GeminiServiceError
+from backend.gemini_service import GeminiServiceError, _TopLevelJsonFieldScanner
 from backend.schemas import RegeneratedSectionOutput
 
 
 class _MockGeminiSuccess:
-    def analyze_request(self, client_request: str, *, use_web_research: bool = False):
+    def analyze_request(self, client_request: str, *, use_web_research: bool = True):
         res = run_fallback_analysis(client_request)
         res.metadata.engine = "gemini"
-        res.metadata.model = "gemini-4-hydrogen"
+        res.metadata.model = "gemini-3.5-flash-lite"
         res.metadata.fallback_reason = ""
         return res
+
+    def analyze_request_stream(self, client_request: str, *, use_web_research: bool = True):
+        res = self.analyze_request(client_request, use_web_research=use_web_research)
+        yield {"event": "stage", "data": {"stage": "connecting", "message": "Reading client request…"}}
+        yield {
+            "event": "partial",
+            "data": {
+                "project_type": res.project_type,
+                "confirmed_requirements": [c.model_dump() for c in res.confirmed_requirements],
+            },
+        }
+        yield {"event": "result", "data": res.model_dump()}
 
     def regenerate_brief_section(self, req):
         return RegeneratedSectionOutput(
@@ -23,22 +35,27 @@ class _MockGeminiSuccess:
 
 
 class _MockGeminiFailing:
-    def __init__(self, code: str, message: str):
+    def __init__(self, code: str, message: str, status_code: int = 504):
         self.code = code
         self.message = message
+        self.status_code = status_code
 
-    def analyze_request(self, client_request: str, *, use_web_research: bool = False):
-        raise GeminiServiceError(self.code, self.message, status_code=502)
+    def analyze_request(self, client_request: str, *, use_web_research: bool = True):
+        raise GeminiServiceError(self.code, self.message, status_code=self.status_code, retryable=True)
+
+    def analyze_request_stream(self, client_request: str, *, use_web_research: bool = True):
+        yield {"event": "stage", "data": {"stage": "connecting", "message": "Reading client request…"}}
+        raise GeminiServiceError(self.code, self.message, status_code=self.status_code, retryable=True)
 
     def regenerate_brief_section(self, req):
-        raise GeminiServiceError(self.code, self.message, status_code=502)
+        raise GeminiServiceError(self.code, self.message, status_code=self.status_code, retryable=True)
 
 
 def _cfg(api_key: str = "test-key") -> AppConfig:
     return AppConfig(
         gemini_api_key=api_key,
-        gemini_model="gemini-4-hydrogen",
-        thinking_level="high",
+        gemini_model="gemini-3.5-flash-lite",
+        thinking_level="low",
         flask_env="test",
         port=5000,
         enable_web_research=True,
@@ -53,7 +70,7 @@ def test_health_never_exposes_api_key():
     data = resp.get_json()
     assert data["status"] == "ok"
     assert data["ai_configured"] is True
-    assert data["model"] == "gemini-4-hydrogen"
+    assert data["model"] == "gemini-3.5-flash-lite"
     assert "super-secret-do-not-leak" not in resp.get_data(as_text=True)
 
 
@@ -70,38 +87,71 @@ def test_analyze_rejects_empty_and_overlong_input():
     assert r_long.get_json()["error"] == "INPUT_TOO_LONG"
 
 
-def test_analyze_success_and_quota_error_fallback():
+def test_analyze_does_not_silently_convert_timeout_to_fallback():
     app_ok = create_app(config=_cfg(), analyzer_service=_MockGeminiSuccess())
     resp_ok = app_ok.test_client().post(
-        "/api/analyze", json={"client_request": "Build a modern website quickly."}
+        "/api/analyze", json={"client_request": "Create an e-commerce website."}
     )
     assert resp_ok.status_code == 200
-    body_ok = resp_ok.get_json()
-    assert body_ok["metadata"]["engine"] == "gemini"
-    assert body_ok["original_request"] == "Build a modern website quickly."
+    assert resp_ok.get_json()["metadata"]["engine"] == "gemini"
 
-    app_quota = create_app(
+    app_timeout = create_app(
         config=_cfg(),
-        analyzer_service=_MockGeminiFailing("QUOTA_EXCEEDED", "Quota exceeded."),
+        analyzer_service=_MockGeminiFailing("API_TIMEOUT", "Request timed out.", status_code=504),
     )
-    resp_quota = app_quota.test_client().post(
-        "/api/analyze", json={"client_request": "Build a modern website quickly."}
+    resp_err = app_timeout.test_client().post(
+        "/api/analyze", json={"client_request": "Create an e-commerce website."}
     )
-    assert resp_quota.status_code == 200
-    body_quota = resp_quota.get_json()
-    assert body_quota["metadata"]["engine"] == "fallback"
-    assert "QUOTA_EXCEEDED" in body_quota["metadata"]["fallback_reason"]
+    assert resp_err.status_code == 504
+    err_data = resp_err.get_json()
+    assert err_data["error"] == "API_TIMEOUT"
+    assert err_data["fallback_available"] is True
+
+    # Explicit opt-in fallback works cleanly when requested
+    resp_fb = app_timeout.test_client().post(
+        "/api/analyze",
+        json={"client_request": "Create an e-commerce website.", "use_fallback": True},
+    )
+    assert resp_fb.status_code == 200
+    assert resp_fb.get_json()["metadata"]["engine"] == "fallback"
 
 
-def test_analyze_missing_key_uses_fallback():
-    app = create_app(config=_cfg(api_key=""))
+def test_analyze_stream_emits_stage_partial_and_result():
+    app = create_app(config=_cfg(), analyzer_service=_MockGeminiSuccess())
     resp = app.test_client().post(
-        "/api/analyze", json={"client_request": "Build a modern website quickly."}
+        "/api/analyze/stream", json={"client_request": "Create a website."}
     )
     assert resp.status_code == 200
-    data = resp.get_json()
-    assert data["metadata"]["engine"] == "fallback"
-    assert data["metadata"]["model"] == "deterministic-fallback"
+    body = resp.get_data(as_text=True)
+    assert "event: stage" in body
+    assert "event: partial" in body
+    assert "event: result" in body
+
+
+def test_analyze_stream_emits_explicit_error_event():
+    app = create_app(
+        config=_cfg(),
+        analyzer_service=_MockGeminiFailing("API_TIMEOUT", "Timed out.", status_code=504),
+    )
+    resp = app.test_client().post(
+        "/api/analyze/stream", json={"client_request": "Create a website."}
+    )
+    assert resp.status_code == 200
+    body = resp.get_data(as_text=True)
+    assert "event: error" in body
+    assert '"fallback_available": true' in body
+
+
+def test_incremental_json_field_scanner():
+    scanner = _TopLevelJsonFieldScanner()
+    sample = '{"project_type": "Website", "confirmed_requirements": [{"requirement": "Build site, fast", "evidence_quote": "site"}], "brief_draft": {"timeline": "Not specified"}}'
+    found = {}
+    for i in range(0, len(sample), 11):
+        for k, v in scanner.feed(sample[i : i + 11]):
+            found[k] = v
+    assert found["project_type"] == "Website"
+    assert len(found["confirmed_requirements"]) == 1
+    assert found["brief_draft"]["timeline"] == "Not specified"
 
 
 def test_regenerate_section_endpoint():
@@ -110,7 +160,7 @@ def test_regenerate_section_endpoint():
         "/api/regenerate-section",
         json={
             "section_key": "timeline",
-            "original_request": "Build a modern website quickly.",
+            "original_request": "Create a website.",
             "current_brief": {"project_title": "Website", "timeline": "Old"},
         },
     )

@@ -1,9 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { AlertTriangle, CheckCircle2, Copy, Info, RotateCcw, Trash2 } from "lucide-react";
+import { useCallback, useRef, useState } from "react";
+import { AlertTriangle, CheckCircle2, Copy, Info, Loader2, RotateCcw, Trash2 } from "lucide-react";
 import {
   ApiClientError,
-  analyzeClientRequest,
-  fetchHealth,
+  analyzeClientRequestStream,
   regenerateBriefSection,
 } from "./api/client";
 import { AnalysisResults } from "./components/AnalysisResults";
@@ -22,7 +21,6 @@ import type {
   BriefSectionKey,
   ClientQuestion,
   DeliverableItem,
-  HealthStatus,
   ProjectBrief,
 } from "./types/brief";
 import { formatCompleteBrief } from "./utils/formatters";
@@ -30,11 +28,12 @@ import { formatCompleteBrief } from "./utils/formatters";
 type WorkspaceTab = "all" | "findings" | "brief" | "deliverables" | "questions";
 
 export function App() {
-  const [health, setHealth] = useState<HealthStatus | null>(null);
   const [requestText, setRequestText] = useState("");
-  const [useWebResearch, setUseWebResearch] = useState(false);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [analysisProgress, setAnalysisProgress] = useState<string | null>(null);
   const [analysisError, setAnalysisError] = useState<string | null>(null);
+  const [errorFallbackAvailable, setErrorFallbackAvailable] = useState(false);
+  const [partialFindings, setPartialFindings] = useState<Partial<AnalysisResult> | null>(null);
 
   const [analysis, setAnalysis] = useState<AnalysisResult | null>(null);
   const [brief, setBrief] = useState<ProjectBrief | null>(null);
@@ -62,14 +61,6 @@ export function App() {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    fetchHealth(controller.signal)
-      .then((status) => setHealth(status))
-      .catch(() => setHealth(null));
-    return () => controller.abort();
-  }, []);
-
   const scrollToAnalyzer = () => {
     const el = document.getElementById("analyzer");
     el?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -79,21 +70,36 @@ export function App() {
   const handleTrySample = () => {
     setRequestText(SAMPLE_CLIENT_REQUEST);
     setAnalysisError(null);
+    setErrorFallbackAvailable(false);
     scrollToAnalyzer();
   };
 
-  const handleAnalyze = async () => {
+  const runAnalysis = async (useFallback = false) => {
     if (isAnalyzing) return;
     setIsAnalyzing(true);
     setAnalysisError(null);
+    setErrorFallbackAvailable(false);
+    setAnalysisProgress(
+      useFallback ? "Running basic offline review…" : "Starting requirement analysis…"
+    );
+    setPartialFindings(null);
     setActiveQuote(null);
 
     try {
-      const result = await analyzeClientRequest(requestText, useWebResearch);
+      const result = await analyzeClientRequestStream(requestText, {
+        useFallback,
+        onStage: (_stage, message) => {
+          setAnalysisProgress(message);
+        },
+        onPartial: (partial) => {
+          setPartialFindings((prev) => ({ ...(prev ?? {}), ...partial }));
+        },
+      });
       setAnalysis(result);
       setBrief(result.project_brief);
       setDeliverables(result.deliverables);
       setQuestions(result.client_questions);
+      setPartialFindings(null);
       setActiveTab("all");
 
       window.setTimeout(() => {
@@ -102,11 +108,14 @@ export function App() {
     } catch (err) {
       if (err instanceof ApiClientError) {
         setAnalysisError(err.message);
+        setErrorFallbackAvailable(err.fallbackAvailable);
       } else {
         setAnalysisError("Unable to complete analysis. Check network connection and try again.");
+        setErrorFallbackAvailable(true);
       }
     } finally {
       setIsAnalyzing(false);
+      setAnalysisProgress(null);
     }
   };
 
@@ -164,7 +173,7 @@ export function App() {
       });
       pushToast(
         updated.engine === "fallback"
-          ? "Section regenerated using fallback engine"
+          ? "Section regenerated in basic offline mode"
           : "Section regenerated"
       );
     } catch (err) {
@@ -182,11 +191,13 @@ export function App() {
     setConfirmClearOpen(false);
     setRequestText("");
     setAnalysis(null);
+    setPartialFindings(null);
     setBrief(null);
     setDeliverables([]);
     setQuestions([]);
     setActiveQuote(null);
     setAnalysisError(null);
+    setErrorFallbackAvailable(false);
     setActiveTab("all");
     setFormResetKey((k) => k + 1);
     window.scrollTo({ top: 0, behavior: "smooth" });
@@ -199,8 +210,6 @@ export function App() {
     );
   };
 
-  const webResearchAvailable = health?.web_research_available ?? false;
-
   return (
     <div id="top" className="min-h-dvh flex flex-col">
       <a href="#main-content" className="skip-link">
@@ -208,7 +217,6 @@ export function App() {
       </a>
 
       <Header
-        health={health}
         hasResults={Boolean(analysis)}
         onStartReviewing={scrollToAnalyzer}
         onNewAnalysis={() => setConfirmClearOpen(true)}
@@ -228,17 +236,104 @@ export function App() {
             formResetKey={formResetKey}
             value={requestText}
             onChange={setRequestText}
-            useWebResearch={useWebResearch}
-            onToggleWebResearch={setUseWebResearch}
-            webResearchAvailable={webResearchAvailable}
             isAnalyzing={isAnalyzing}
+            progressMessage={analysisProgress}
             errorMessage={analysisError}
+            errorFallbackAvailable={errorFallbackAvailable}
             hasExistingAnalysis={Boolean(analysis)}
-            onAnalyze={handleAnalyze}
+            onAnalyze={() => void runAnalysis(false)}
+            onRetryAnalyze={() => void runAnalysis(false)}
+            onRunFallback={() => void runAnalysis(true)}
             onRequestClearWorkspace={() => setConfirmClearOpen(true)}
             textareaRef={textareaRef}
           />
         </div>
+
+        {isAnalyzing && partialFindings && (
+          <div className="br-container pb-8" aria-live="polite">
+            <div className="br-panel p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Loader2
+                    size={16}
+                    strokeWidth={1.75}
+                    className="animate-spin"
+                    style={{ color: "var(--royal-indigo)" }}
+                    aria-hidden="true"
+                  />
+                  <span className="text-sm font-semibold" style={{ color: "var(--color-ink)" }}>
+                    {analysisProgress || "Streaming requirement analysis…"}
+                  </span>
+                </div>
+                {partialFindings.project_type && (
+                  <span className="br-tag br-tag-confirmed">{partialFindings.project_type}</span>
+                )}
+              </div>
+
+              {partialFindings.confirmed_requirements &&
+                partialFindings.confirmed_requirements.length > 0 && (
+                  <div className="pt-3 br-row-divider">
+                    <p
+                      className="text-xs font-semibold mb-2"
+                      style={{ color: "var(--color-confirmed-ink)" }}
+                    >
+                      Confirmed Requirements ({partialFindings.confirmed_requirements.length})
+                    </p>
+                    <ul className="space-y-1.5 text-sm" style={{ color: "var(--color-ink-secondary)" }}>
+                      {partialFindings.confirmed_requirements.map((item) => (
+                        <li key={item.id}>
+                          <span style={{ color: "var(--color-ink)" }}>{item.requirement}</span>{" "}
+                          <span style={{ color: "var(--color-ink-muted)" }}>
+                            ("{item.evidence_quote}")
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+              {partialFindings.unclear_statements &&
+                partialFindings.unclear_statements.length > 0 && (
+                  <div className="pt-3 br-row-divider">
+                    <p
+                      className="text-xs font-semibold mb-2"
+                      style={{ color: "var(--color-unclear-ink)" }}
+                    >
+                      Unclear Statements ({partialFindings.unclear_statements.length})
+                    </p>
+                    <ul className="space-y-1 text-sm" style={{ color: "var(--color-ink-secondary)" }}>
+                      {partialFindings.unclear_statements.map((item) => (
+                        <li key={item.id}>
+                          <span style={{ color: "var(--color-ink)" }}>"{item.phrase}"</span>:{" "}
+                          {item.why_ambiguous}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+              {partialFindings.missing_information &&
+                partialFindings.missing_information.length > 0 && (
+                  <div className="pt-3 br-row-divider">
+                    <p
+                      className="text-xs font-semibold mb-2"
+                      style={{ color: "var(--color-missing-ink)" }}
+                    >
+                      Missing Information ({partialFindings.missing_information.length})
+                    </p>
+                    <ul className="space-y-1 text-sm" style={{ color: "var(--color-ink-secondary)" }}>
+                      {partialFindings.missing_information.map((item) => (
+                        <li key={item.id}>
+                          <span style={{ color: "var(--color-ink)" }}>{item.topic}</span>:{" "}
+                          {item.why_needed}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+            </div>
+          </div>
+        )}
 
         {analysis && brief && (
           <div ref={resultsRef} className="br-container pb-12 space-y-6">
@@ -267,8 +362,8 @@ export function App() {
                     <div className="flex flex-wrap items-center gap-2">
                       <p className="text-sm font-semibold" style={{ color: "var(--color-ink)" }}>
                         {analysis.metadata.engine === "gemini"
-                          ? `Analyzed by Gemini AI (${analysis.metadata.model})`
-                          : "Analyzed by deterministic fallback engine"}
+                          ? "Analysis complete"
+                          : "Basic offline review"}
                       </p>
                       <span
                         className={`br-tag ${
@@ -278,12 +373,12 @@ export function App() {
                         }`}
                       >
                         {analysis.metadata.engine === "gemini"
-                          ? "Gemini AI"
-                          : "Fallback Engine"}
+                          ? "Verified Extraction"
+                          : "Offline Review"}
                       </span>
                       {analysis.metadata.web_research_used && (
                         <span className="br-tag br-tag-pending">
-                          External web references included
+                          Google technical context included
                         </span>
                       )}
                     </div>
@@ -301,7 +396,7 @@ export function App() {
                       >
                         <Info size={14} strokeWidth={1.5} className="shrink-0 mt-0.5" aria-hidden="true" />
                         <span>
-                          Python validation enforced evidence rules:{" "}
+                          Verification checks:{" "}
                           {analysis.metadata.validation_notes.join(" ")}
                         </span>
                       </div>
@@ -340,7 +435,11 @@ export function App() {
                     { id: "all", label: "All sections" },
                     {
                       id: "findings",
-                      label: `Analysis (${analysis.confirmed_requirements.length} confirmed, ${analysis.unclear_statements.length} unclear, ${analysis.missing_information.length} missing)`,
+                      label: `Findings (${
+                        analysis.confirmed_requirements.length +
+                        analysis.unclear_statements.length +
+                        analysis.missing_information.length
+                      })`,
                     },
                     { id: "brief", label: "Project brief (13 fields)" },
                     { id: "deliverables", label: `Deliverables (${deliverables.length})` },
@@ -355,7 +454,7 @@ export function App() {
                       role="tab"
                       aria-selected={selected}
                       onClick={() => setActiveTab(tab.id)}
-                      className={`br-btn text-xs ${
+                      className={`br-btn br-btn-wrap text-xs ${
                         selected ? "br-btn-primary" : "br-btn-secondary"
                       }`}
                     >

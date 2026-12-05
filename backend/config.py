@@ -23,8 +23,9 @@ DEPRECATED_MODELS = {
     "gemini-3.7-flash",
 }
 
-DEFAULT_MODEL = "gemini-4-hydrogen"
-SUPPORTED_THINKING_LEVELS = {"low", "medium", "high", "xhigh"}
+DEFAULT_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_THINKING_LEVEL = "low"
+SUPPORTED_THINKING_LEVELS = {"minimal", "low", "medium", "high", "xhigh"}
 MAX_REQUEST_CHARS = 12000
 MIN_REQUEST_CHARS = 5
 
@@ -58,8 +59,10 @@ def load_config() -> AppConfig:
         substituted_from = raw_model
         raw_model = DEFAULT_MODEL
 
-    raw_thinking = os.getenv("GEMINI_THINKING_LEVEL", "medium").strip().lower()
-    thinking_level = raw_thinking if raw_thinking in SUPPORTED_THINKING_LEVELS else "medium"
+    raw_thinking = os.getenv("GEMINI_THINKING_LEVEL", DEFAULT_THINKING_LEVEL).strip().lower()
+    thinking_level = (
+        raw_thinking if raw_thinking in SUPPORTED_THINKING_LEVELS else DEFAULT_THINKING_LEVEL
+    )
 
     flask_env = os.getenv("FLASK_ENV", "development").strip() or "development"
     try:

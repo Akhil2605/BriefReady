@@ -25,7 +25,9 @@ from backend.schemas import (
     PendingDecision,
     ProjectBrief,
     ProjectRisk,
+    SlimGeminiExtractionOutput,
     UnclearStatement,
+    hydrate_slim_extraction,
 )
 
 # Concrete timeline indicators (subjective words like "quickly" or "fast" are NOT concrete).
@@ -81,6 +83,34 @@ _SPEC_TECH_OR_VENDOR_TERMS = {
     "supabase",
     "docker",
     "kubernetes",
+    "upi",
+}
+
+_INDUSTRY_VERTICAL_TERMS = {
+    "clothing",
+    "apparel",
+    "fashion",
+    "garment",
+    "garments",
+    "footwear",
+    "shoes",
+    "grocery",
+    "groceries",
+    "restaurant",
+    "hospital",
+    "clinic",
+    "patient",
+    "patients",
+    "doctor",
+    "doctors",
+    "medical",
+    "healthcare",
+    "student",
+    "students",
+    "teacher",
+    "teachers",
+    "attendance",
+    "real estate",
 }
 
 _BUDGET_RE = re.compile(
@@ -172,7 +202,7 @@ def _is_too_similar(a: str, b: str, threshold: float = 0.78) -> bool:
 
 
 def _has_ungrounded_assumption(requirement_text: str, original_request: str) -> str | None:
-    """Detect if a supposedly confirmed claim injects unstated tech, budget, or deadline."""
+    """Detect if a supposedly confirmed claim injects unstated tech, industry, budget, or deadline."""
     req_lower = requirement_text.lower()
     orig_lower = original_request.lower()
 
@@ -181,6 +211,12 @@ def _has_ungrounded_assumption(requirement_text: str, original_request: str) -> 
             rf"\b{re.escape(term)}\b", orig_lower
         ):
             return f"Mentions unstated technology/service '{term}'."
+
+    for term in _INDUSTRY_VERTICAL_TERMS:
+        if re.search(rf"\b{re.escape(term)}\b", req_lower) and not re.search(
+            rf"\b{re.escape(term)}\b", orig_lower
+        ):
+            return f"Assumes unstated industry or domain detail '{term}'."
 
     if _BUDGET_RE.search(requirement_text) and not _BUDGET_RE.search(original_request):
         return "Mentions budget or pricing not present in original request."
@@ -367,8 +403,37 @@ def _sanitize_brief(
     return ProjectBrief(**data), notes
 
 
+def validate_partial_confirmed(
+    items: list[ConfirmedRequirement],
+    original_request: str,
+) -> list[ConfirmedRequirement]:
+    """Validate a streamed list of confirmed requirements against original_request."""
+    verified: list[ConfirmedRequirement] = []
+    for idx, req in enumerate(items, start=1):
+        span = find_evidence_span(original_request, req.evidence_quote)
+        if span is None:
+            continue
+        matched_quote, _, _ = span
+        if _has_ungrounded_assumption(req.requirement, original_request):
+            continue
+        if _is_purely_subjective_claim(req.requirement, matched_quote):
+            continue
+        verified.append(
+            ConfirmedRequirement(
+                id=req.id or f"req-{idx}",
+                requirement=_normalize_whitespace(req.requirement),
+                evidence_quote=matched_quote,
+                explanation=_normalize_whitespace(req.explanation)
+                or "Explicitly stated in the client request.",
+                source_label="Client Provided",
+            )
+        )
+    deduped, _ = _deduplicate_confirmed(verified)
+    return deduped
+
+
 def validate_and_build_result(
-    raw: GeminiExtractionOutput,
+    raw: GeminiExtractionOutput | SlimGeminiExtractionOutput,
     original_request: str,
     *,
     engine: str,
@@ -379,6 +444,8 @@ def validate_and_build_result(
     fallback_reason: str = "",
 ) -> AnalysisResult:
     """Validate model output against original_request and return safe AnalysisResult."""
+    if isinstance(raw, SlimGeminiExtractionOutput):
+        raw = hydrate_slim_extraction(raw)
     validation_notes: list[str] = []
 
     validated_confirmed: list[ConfirmedRequirement] = []

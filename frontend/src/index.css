@@ -300,6 +300,7 @@
   align-items: center;
   justify-content: center;
   gap: var(--space-2);
+  max-width: 100%;
   min-block-size: 40px;
   padding: var(--space-2) var(--space-4);
   border-radius: var(--radius-md);
@@ -312,6 +313,11 @@
   transition-property: color, background-color, border-color, transform, opacity;
   transition-duration: var(--duration-fast);
   transition-timing-function: var(--ease-out);
+}
+
+.br-btn-wrap {
+  white-space: normal;
+  text-align: center;
 }
 
 @media (pointer: coarse) {

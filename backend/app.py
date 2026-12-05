@@ -1,12 +1,13 @@
-"""Flask REST API & production SPA server for BriefReady."""
+"""Flask REST & SSE API and production SPA server for BriefReady."""
 
 from __future__ import annotations
 
+import json
 import logging
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
-from flask import Flask, jsonify, request, send_from_directory
+from flask import Flask, Response, jsonify, request, send_from_directory, stream_with_context
 from flask_cors import CORS
 from pydantic import ValidationError
 
@@ -16,11 +17,14 @@ from backend.gemini_service import GeminiAnalyzerService, GeminiServiceError
 from backend.schemas import (
     BRIEF_SECTION_KEYS,
     AnalyzeRequest,
+    ConfirmedRequirement,
+    DeliverableItem,
+    PendingDecision,
+    ProjectBrief,
     RegeneratedSectionOutput,
     RegenerateSectionRequest,
 )
 from backend.validator import _sanitize_brief
-from backend.schemas import ConfirmedRequirement, DeliverableItem, PendingDecision, ProjectBrief
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger("briefready.api")
@@ -30,11 +34,33 @@ _FRONTEND_DIST = Path(__file__).resolve().parent.parent / "frontend" / "dist"
 
 def _fallback_regenerate_section(req: RegenerateSectionRequest) -> RegeneratedSectionOutput:
     """Deterministic fallback regeneration for a single Project Brief section."""
-    fallback = run_fallback_analysis(req.original_request, fallback_reason="Section regenerated via fallback")
+    fallback = run_fallback_analysis(req.original_request, fallback_reason="Section updated via offline review.")
     brief_dict = fallback.project_brief.model_dump()
     content = str(brief_dict.get(req.section_key, "Not specified"))
     unresolved = req.section_key in fallback.project_brief.unresolved_fields
     return RegeneratedSectionOutput(content=content, is_unresolved=unresolved)
+
+
+def _format_sse(event: str, data: Any) -> str:
+    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+def _validate_analyze_payload(payload: Any) -> tuple[AnalyzeRequest | None, tuple[Any, int] | None]:
+    if not isinstance(payload, dict):
+        return None, (jsonify({"error": "INVALID_JSON", "message": "Request body must be valid JSON."}), 400)
+    try:
+        parsed_req = AnalyzeRequest.model_validate(payload)
+    except ValidationError:
+        return None, (jsonify({"error": "VALIDATION_ERROR", "message": "Missing or invalid 'client_request' field."}), 400)
+
+    text = parsed_req.client_request.strip()
+    if not text:
+        return None, (jsonify({"error": "EMPTY_INPUT", "message": "Please paste a client project request before analyzing."}), 400)
+    if len(text) < MIN_REQUEST_CHARS:
+        return None, (jsonify({"error": "INPUT_TOO_SHORT", "message": f"Client request must be at least {MIN_REQUEST_CHARS} characters."}), 400)
+    if len(text) > MAX_REQUEST_CHARS:
+        return None, (jsonify({"error": "INPUT_TOO_LONG", "message": f"Client request exceeds the {MAX_REQUEST_CHARS:,}-character limit."}), 400)
+    return parsed_req, None
 
 
 def create_app(
@@ -71,29 +97,23 @@ def create_app(
     @app.post("/api/analyze")
     def analyze() -> tuple[Any, int]:
         payload = request.get_json(silent=True)
-        if not isinstance(payload, dict):
-            return jsonify({"error": "INVALID_JSON", "message": "Request body must be valid JSON."}), 400
-
-        try:
-            parsed_req = AnalyzeRequest.model_validate(payload)
-        except ValidationError:
-            return jsonify({"error": "VALIDATION_ERROR", "message": "Missing or invalid 'client_request' field."}), 400
+        parsed_req, err_resp = _validate_analyze_payload(payload)
+        if err_resp or parsed_req is None:
+            return err_resp  # type: ignore[return-value]
 
         text = parsed_req.client_request.strip()
-        if not text:
-            return jsonify({"error": "EMPTY_INPUT", "message": "Please paste a client project request before analyzing."}), 400
-        if len(text) < MIN_REQUEST_CHARS:
-            return jsonify({"error": "INPUT_TOO_SHORT", "message": f"Client request must be at least {MIN_REQUEST_CHARS} characters."}), 400
-        if len(text) > MAX_REQUEST_CHARS:
-            return jsonify({"error": "INPUT_TOO_LONG", "message": f"Client request exceeds the {MAX_REQUEST_CHARS:,}-character limit."}), 400
+        # Never log raw client request text.
+        logger.info("Analyze request (%d chars, use_fallback=%s)", len(text), parsed_req.use_fallback)
 
-        # Do NOT log client request text for privacy (Section 15).
-        logger.info("Analyzing request (%d chars, web_research=%s)", len(text), parsed_req.use_web_research)
-
-        if not cfg.ai_configured:
+        if parsed_req.use_fallback or not cfg.ai_configured:
+            reason = (
+                "Generated using basic offline analysis because AI service is unconfigured."
+                if not cfg.ai_configured
+                else "Generated using basic offline analysis at your request."
+            )
             result = run_fallback_analysis(
                 text,
-                fallback_reason="Gemini API key is not configured on the backend; ran deterministic fallback analyzer.",
+                fallback_reason=reason,
                 web_research_available=False,
             )
             return jsonify(result.model_dump()), 200
@@ -102,21 +122,95 @@ def create_app(
             result = service.analyze_request(text, use_web_research=parsed_req.use_web_research)
             return jsonify(result.model_dump()), 200
         except GeminiServiceError as exc:
-            logger.warning("Gemini analysis error (%s): switching to transparent fallback", exc.code)
-            result = run_fallback_analysis(
-                text,
-                fallback_reason=f"{exc.message} (Code: {exc.code})",
-                web_research_available=False,
+            logger.warning("Gemini analysis failed (%s); returning explicit error status %d", exc.code, exc.status_code)
+            return (
+                jsonify(
+                    {
+                        "error": exc.code,
+                        "message": exc.message,
+                        "fallback_available": True,
+                        "retryable": exc.retryable,
+                    }
+                ),
+                exc.status_code,
             )
-            return jsonify(result.model_dump()), 200
         except Exception as exc:
             logger.exception("Unexpected error during analysis: %s", type(exc).__name__)
-            result = run_fallback_analysis(
-                text,
-                fallback_reason="Unexpected AI service error; ran deterministic fallback analyzer.",
-                web_research_available=False,
+            return (
+                jsonify(
+                    {
+                        "error": "ANALYSIS_FAILED",
+                        "message": "An unexpected server error occurred during analysis. Please retry or use basic offline review.",
+                        "fallback_available": True,
+                        "retryable": True,
+                    }
+                ),
+                500,
             )
-            return jsonify(result.model_dump()), 200
+
+    @app.post("/api/analyze/stream")
+    def analyze_stream() -> Any:
+        payload = request.get_json(silent=True)
+        parsed_req, err_resp = _validate_analyze_payload(payload)
+        if err_resp or parsed_req is None:
+            return err_resp
+
+        text = parsed_req.client_request.strip()
+        logger.info("Streaming analyze request (%d chars, use_fallback=%s)", len(text), parsed_req.use_fallback)
+
+        def generate() -> Iterator[str]:
+            if parsed_req.use_fallback or not cfg.ai_configured:
+                yield _format_sse("stage", {"stage": "fallback", "message": "Running basic offline review…"})
+                reason = (
+                    "Generated using basic offline analysis because AI service is unconfigured."
+                    if not cfg.ai_configured
+                    else "Generated using basic offline analysis at your request."
+                )
+                result = run_fallback_analysis(text, fallback_reason=reason, web_research_available=False)
+                yield _format_sse("result", result.model_dump())
+                return
+
+            try:
+                if hasattr(service, "analyze_request_stream"):
+                    for event in service.analyze_request_stream(
+                        text, use_web_research=parsed_req.use_web_research
+                    ):
+                        yield _format_sse(event["event"], event["data"])
+                else:
+                    yield _format_sse("stage", {"stage": "analyzing", "message": "Analyzing client request…"})
+                    result = service.analyze_request(text, use_web_research=parsed_req.use_web_research)
+                    yield _format_sse("result", result.model_dump())
+            except GeminiServiceError as exc:
+                logger.warning("Streaming Gemini error (%s)", exc.code)
+                yield _format_sse(
+                    "error",
+                    {
+                        "error": exc.code,
+                        "message": exc.message,
+                        "fallback_available": True,
+                        "retryable": exc.retryable,
+                    },
+                )
+            except Exception as exc:
+                logger.exception("Unexpected error during streaming analysis: %s", type(exc).__name__)
+                yield _format_sse(
+                    "error",
+                    {
+                        "error": "ANALYSIS_FAILED",
+                        "message": "An unexpected error occurred during analysis. Please retry or use basic offline review.",
+                        "fallback_available": True,
+                        "retryable": True,
+                    },
+                )
+
+        return Response(
+            stream_with_context(generate()),
+            mimetype="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "X-Accel-Buffering": "no",
+            },
+        )
 
     @app.post("/api/regenerate-section")
     def regenerate_section() -> tuple[Any, int]:
@@ -140,18 +234,24 @@ def create_app(
         fallback_reason = ""
         if not cfg.ai_configured:
             engine = "fallback"
-            fallback_reason = "Gemini API key not configured; used deterministic fallback."
+            fallback_reason = "AI service unconfigured; section updated via basic offline review."
             regen = _fallback_regenerate_section(parsed_req)
         else:
             try:
                 regen = service.regenerate_brief_section(parsed_req)
             except GeminiServiceError as exc:
-                logger.warning("Gemini section regeneration error (%s); using fallback", exc.code)
-                engine = "fallback"
-                fallback_reason = f"{exc.message} (Code: {exc.code})"
-                regen = _fallback_regenerate_section(parsed_req)
+                logger.warning("Section regeneration error (%s)", exc.code)
+                return (
+                    jsonify(
+                        {
+                            "error": exc.code,
+                            "message": exc.message,
+                            "retryable": exc.retryable,
+                        }
+                    ),
+                    exc.status_code,
+                )
 
-        # Pass through Python brief guard so regenerated timeline/tech never fabricates facts.
         candidate_brief = dict(parsed_req.current_brief)
         candidate_brief[parsed_req.section_key] = regen.content
         for k in BRIEF_SECTION_KEYS:

@@ -150,3 +150,38 @@ def test_downgrades_fabricated_quote_and_unstated_tech_and_timeline():
     assert len(result.client_questions) == 1
     assert any("Downgraded" in note for note in result.metadata.validation_notes)
     assert any(ev.quote == "website" for ev in result.evidence)
+
+
+def test_downgrades_unstated_industry_vertical_on_generic_ecommerce():
+    orig = "Create an e-commerce website."
+    extraction = GeminiExtractionOutput(
+        project_type="E-Commerce Website",
+        confirmed_requirements=[
+            ConfirmedRequirement(
+                id="req-1",
+                requirement="Create an e-commerce website.",
+                evidence_quote="Create an e-commerce website.",
+                explanation="Explicit request.",
+            ),
+            ConfirmedRequirement(
+                id="req-2",
+                requirement="Sell clothing items with size filters.",
+                evidence_quote="e-commerce website",
+                explanation="Hallucinated clothing vertical.",
+            ),
+        ],
+        unclear_statements=[],
+        missing_information=[],
+        pending_decisions=[],
+        project_brief=_sample_brief(project_title="E-Commerce Website"),
+        deliverables=[],
+        client_questions=[],
+        project_risks=[],
+    )
+
+    res = validate_and_build_result(
+        extraction, orig, engine="gemini", model="gemini-3.5-flash-lite"
+    )
+    assert len(res.confirmed_requirements) == 1
+    assert "clothing" not in res.confirmed_requirements[0].requirement.lower()
+    assert any("industry" in note.lower() for note in res.metadata.validation_notes)

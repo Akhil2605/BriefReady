@@ -1,25 +1,16 @@
 import { FileSearch, RotateCcw } from "lucide-react";
-import type { HealthStatus } from "../types/brief";
 
 interface HeaderProps {
-  health: HealthStatus | null;
   hasResults: boolean;
   onStartReviewing: () => void;
   onNewAnalysis: () => void;
 }
 
 export function Header({
-  health,
   hasResults,
   onStartReviewing,
   onNewAnalysis,
 }: HeaderProps) {
-  const aiLabel = !health
-    ? "Checking API"
-    : health.ai_configured
-      ? `Gemini ready (${health.model})`
-      : "Fallback analyzer mode";
-
   return (
     <header className="br-header">
       <div className="br-container br-header-inner">
@@ -29,9 +20,6 @@ export function Header({
         </a>
 
         <nav aria-label="Workspace actions" className="flex flex-wrap items-center gap-3">
-          <span className="br-header-status" title="Current backend analysis engine status">
-            {aiLabel}
-          </span>
 
           {hasResults ? (
             <button

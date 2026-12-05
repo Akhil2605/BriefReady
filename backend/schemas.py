@@ -121,8 +121,79 @@ class AnalysisMetadata(BaseModel):
     fallback_reason: str = ""
 
 
+# --- Slim Schema Used Strictly for Fast Gemini JSON Extraction ---
+
+class SlimConfirmedRequirement(BaseModel):
+    requirement: str
+    evidence_quote: str
+    explanation: str
+
+
+class SlimUnclearStatement(BaseModel):
+    phrase: str
+    why_ambiguous: str
+    clarification_required: str
+
+
+class SlimMissingInformation(BaseModel):
+    topic: str
+    why_needed: str
+    impact: PriorityLevel
+
+
+class SlimPendingDecision(BaseModel):
+    decision: str
+    options_or_context: str
+    owner: str
+
+
+class SlimBriefDraft(BaseModel):
+    project_title: str
+    project_overview: str
+    project_objective: str
+    target_audience: str
+    required_pages_or_modules: str
+    feature_requirements: str
+    technical_requirements: str
+    timeline: str
+    constraints_and_dependencies: str
+    acceptance_criteria: str
+
+
+class SlimDeliverableItem(BaseModel):
+    title: str
+    description: str
+
+
+class SlimClientQuestion(BaseModel):
+    question: str
+    priority: PriorityLevel
+    addresses: str
+
+
+class SlimProjectRisk(BaseModel):
+    risk: str
+    reason: str
+    mitigation: str
+    severity: SeverityLevel
+
+
+class SlimGeminiExtractionOutput(BaseModel):
+    """Streamlined schema omitting redundant IDs, labels, and duplicated text."""
+
+    project_type: str
+    confirmed_requirements: list[SlimConfirmedRequirement]
+    unclear_statements: list[SlimUnclearStatement]
+    missing_information: list[SlimMissingInformation]
+    pending_decisions: list[SlimPendingDecision]
+    brief_draft: SlimBriefDraft
+    deliverables: list[SlimDeliverableItem]
+    client_questions: list[SlimClientQuestion]
+    project_risks: list[SlimProjectRisk]
+
+
 class GeminiExtractionOutput(BaseModel):
-    """Compact schema passed to Gemini response_format (avoids Optional/anyOf bloat)."""
+    """Canonical internal extraction model passed to Python validator."""
 
     project_type: str = Field(description="Detected project domain/category, e.g., Website Development.")
     confirmed_requirements: list[ConfirmedRequirement]
@@ -133,6 +204,111 @@ class GeminiExtractionOutput(BaseModel):
     deliverables: list[DeliverableItem]
     client_questions: list[ClientQuestion]
     project_risks: list[ProjectRisk]
+
+
+def hydrate_slim_extraction(slim: SlimGeminiExtractionOutput) -> GeminiExtractionOutput:
+    """Convert slim Gemini output into full GeminiExtractionOutput for Python validation."""
+    confirmed = [
+        ConfirmedRequirement(
+            id=f"req-{idx}",
+            requirement=item.requirement,
+            evidence_quote=item.evidence_quote,
+            explanation=item.explanation,
+            source_label="Client Provided",
+        )
+        for idx, item in enumerate(slim.confirmed_requirements, start=1)
+    ]
+    unclear = [
+        UnclearStatement(
+            id=f"unc-{idx}",
+            phrase=item.phrase,
+            why_ambiguous=item.why_ambiguous,
+            clarification_required=item.clarification_required,
+            source_label="Client Provided",
+        )
+        for idx, item in enumerate(slim.unclear_statements, start=1)
+    ]
+    missing = [
+        MissingInformation(
+            id=f"mis-{idx}",
+            topic=item.topic,
+            why_needed=item.why_needed,
+            impact=item.impact,
+            source_label="AI Suggested",
+        )
+        for idx, item in enumerate(slim.missing_information, start=1)
+    ]
+    decisions = [
+        PendingDecision(
+            id=f"dec-{idx}",
+            decision=item.decision,
+            options_or_context=item.options_or_context,
+            owner=item.owner,
+            source_label="Awaiting Confirmation",
+        )
+        for idx, item in enumerate(slim.pending_decisions, start=1)
+    ]
+    deliverables = [
+        DeliverableItem(
+            id=f"del-{idx}",
+            title=item.title,
+            description=item.description,
+            completed=False,
+            source_label="AI Suggested",
+        )
+        for idx, item in enumerate(slim.deliverables, start=1)
+    ]
+    questions = [
+        ClientQuestion(
+            id=f"q-{idx}",
+            question=item.question,
+            priority=item.priority,
+            addresses=item.addresses,
+            source_label="Awaiting Confirmation",
+        )
+        for idx, item in enumerate(slim.client_questions, start=1)
+    ]
+    risks = [
+        ProjectRisk(
+            id=f"risk-{idx}",
+            risk=item.risk,
+            reason=item.reason,
+            mitigation=item.mitigation,
+            severity=item.severity,
+            source_label="AI Suggested",
+        )
+        for idx, item in enumerate(slim.project_risks, start=1)
+    ]
+
+    draft = slim.brief_draft
+    brief = ProjectBrief(
+        project_title=draft.project_title,
+        project_overview=draft.project_overview,
+        project_objective=draft.project_objective,
+        target_audience=draft.target_audience,
+        confirmed_requirements="\n".join(f"- {c.requirement}" for c in confirmed) or "Not specified",
+        required_pages_or_modules=draft.required_pages_or_modules,
+        feature_requirements=draft.feature_requirements,
+        technical_requirements=draft.technical_requirements,
+        deliverables="\n".join(f"- {d.title}" for d in deliverables) or "Not specified",
+        timeline=draft.timeline,
+        constraints_and_dependencies=draft.constraints_and_dependencies,
+        acceptance_criteria=draft.acceptance_criteria,
+        pending_decisions="\n".join(f"- {d.decision}" for d in decisions) or "Not specified",
+        unresolved_fields=[],
+    )
+
+    return GeminiExtractionOutput(
+        project_type=slim.project_type,
+        confirmed_requirements=confirmed,
+        unclear_statements=unclear,
+        missing_information=missing,
+        pending_decisions=decisions,
+        project_brief=brief,
+        deliverables=deliverables,
+        client_questions=questions,
+        project_risks=risks,
+    )
 
 
 class AnalysisResult(BaseModel):
@@ -153,7 +329,8 @@ class AnalysisResult(BaseModel):
 
 class AnalyzeRequest(BaseModel):
     client_request: str
-    use_web_research: bool = False
+    use_web_research: bool = True
+    use_fallback: bool = False
 
 
 BRIEF_SECTION_KEYS = (

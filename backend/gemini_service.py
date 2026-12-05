@@ -1,9 +1,15 @@
-"""Gemini Interactions API integration for BriefReady.
+"""Gemini Interactions API service for BriefReady.
 
-Uses the current Google GenAI Python SDK (`google-genai >= 3.5.0`) and the
-Interactions API (`client.interactions.create`) with structured JSON output,
-configurable thinking levels, privacy-preserving `store=False`, and optional
-Google Search grounding.
+Optimizations:
+- Fast default model (`gemini-3.5-flash-lite`, `thinking_level="low"`) with
+  configurable `GEMINI_MODEL` and `GEMINI_THINKING_LEVEL`.
+- Streamlined structured JSON schema (`SlimGeminiExtractionOutput`) eliminating
+  redundant IDs, duplicated brief summaries, and bloated grammar states.
+- Real-time streaming (`stream=True`) with progressive top-level JSON parsing so
+  completed sections stream to the UI immediately.
+- Automatic bounded Google Search enrichment when external technical standards
+  or integrations benefit, with a 5-minute rate-limit circuit breaker so search
+  quota errors never stall or fail core requirement analysis.
 """
 
 from __future__ import annotations
@@ -11,8 +17,10 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import re
+import time
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Iterator
 
 from google import genai
 
@@ -20,43 +28,61 @@ from backend.config import AppConfig
 from backend.schemas import (
     BRIEF_SECTION_KEYS,
     AnalysisResult,
+    ConfirmedRequirement,
     ExternalReference,
-    GeminiExtractionOutput,
+    MissingInformation,
+    PendingDecision,
     RegeneratedSectionOutput,
     RegenerateSectionRequest,
+    SlimBriefDraft,
+    SlimClientQuestion,
+    SlimConfirmedRequirement,
+    SlimDeliverableItem,
+    SlimGeminiExtractionOutput,
+    SlimMissingInformation,
+    SlimPendingDecision,
+    SlimProjectRisk,
+    SlimUnclearStatement,
+    UnclearStatement,
 )
-from backend.validator import validate_and_build_result
+from backend.validator import validate_and_build_result, validate_partial_confirmed
 
 logger = logging.getLogger("briefready.gemini")
 
-_SYSTEM_INSTRUCTION = """You are BriefReady, a disciplined project requirement analyst.
-Your single highest rule is: NEVER turn assumptions into confirmed requirements.
+_SYSTEM_INSTRUCTION = """You are BriefReady, a requirement-analysis assistant.
+Core rule: NEVER turn assumptions into confirmed requirements.
 
-Analyze the user's client request and separate facts from ambiguity:
-1. confirmed_requirements: ONLY requirements directly and explicitly stated in the client request.
-   - Each item MUST include `evidence_quote`, copied as an EXACT verbatim substring from the original client request.
-   - Subjective quality words alone (e.g., "modern", "quickly", "attractive", "easy to use", "professional", "scalable") MUST NOT be placed in confirmed_requirements. Put them in unclear_statements instead.
-   - Never invent technologies, frameworks, budgets, target dates, pages, or integrations that the client did not explicitly state.
-2. unclear_statements: Subjective, vague, or open-ended words/phrases from the request that need measurable clarification.
-3. missing_information: Essential project details absent from the request, tailored to the detected project_type (only include items genuinely relevant to this type of project).
-4. pending_decisions: Concrete choices the client or delivery team must approve before implementation begins (clearly distinct from missing information).
-5. project_brief: Structured 13-field brief. Write "Not specified" for any absent field (never invent deadlines, budgets, or tech stacks).
-6. deliverables: Practical, editable checklist items tailored to this specific project type (not generic boilerplate).
-7. client_questions: Direct, plain-language, non-duplicate questions prioritized as Critical, Important, or Optional. Each question must state which gap or unclear phrase it addresses.
-8. project_risks: Specific delivery or scope risks caused by the identified gaps or ambiguities.
+Rules for every field:
+1. confirmed_requirements: ONLY requirements explicitly stated in the request.
+   - Copy `evidence_quote` as an EXACT verbatim substring from the request.
+   - Subjective quality words alone ("modern", "quick", "attractive", "easy") belong in unclear_statements, NOT here.
+   - NEVER assume an industry or product category (e.g. never mention clothing/apparel for a generic e-commerce request), tech stack, deadline, or pages unless explicitly written by the client.
+2. unclear_statements: Vague, subjective, or ambiguous words/phrases needing measurable clarification.
+3. missing_information: 3 to 5 domain-relevant missing details absent from the request. Keep recommendations industry-neutral unless the client stated an industry.
+4. pending_decisions: 2 to 4 concrete client/delivery choices needing approval before work begins.
+5. brief_draft: Concise factual fields; write "Not specified" for anything absent (never invent dates, budgets, or tech).
+6. deliverables: 3 to 5 actionable deliverables tailored strictly to this request.
+7. client_questions: 3 to 5 non-duplicate, prioritized (Critical/Important/Optional) questions directly addressing real gaps or unclear phrases.
+8. project_risks: 2 to 4 concrete scope or delivery risks from the identified gaps.
 
-Keep all explanations concise (1 sentence per field), plain-language, and free of hype or filler. Keep lists focused (typically 2 to 6 highest-value items per section). Do not expose internal reasoning."""
+Keep every text field to 1 concise sentence. Do not expose internal reasoning."""
 
 _REGENERATE_INSTRUCTION = """You are BriefReady regenerating ONE specific section of an editable project brief.
-Strict rules:
-- Use ONLY facts explicitly present in the original client request and verified analysis context.
-- NEVER fabricate timelines, budgets, technologies, pages, or acceptance criteria not stated by the client.
-- If the information for this section was not provided by the client, write "Not specified" or clearly mark what is awaiting confirmation.
-- Return concise, clean, ready-to-edit prose or bullet lines."""
+Use ONLY facts present in the original client request and verified analysis context.
+Never invent industries, timelines, budgets, technologies, or features not stated by the client.
+Write "Not specified" when information is absent. Return concise ready-to-edit text."""
+
+_RESEARCH_TRIGGER_RE = re.compile(
+    r"\b(hipaa|fhir|hl7|gdpr|pci|pci-dss|soc\s*2|wcag|upi|razorpay|stripe|paypal|oauth|oidc|saml|sso|ehr|emr|api|compliance|regulatory|payment\s+gateway)\b",
+    re.IGNORECASE,
+)
+
+# In-memory rate-limit circuit breaker for optional search (stores timestamp only, no user data).
+_search_cooldown_until: float = 0.0
 
 
 class GeminiServiceError(Exception):
-    """Structured error classifying failures for safe API responses and fallback."""
+    """Structured error classifying failures for clean REST/SSE error responses."""
 
     def __init__(self, code: str, message: str, *, status_code: int = 502, retryable: bool = False):
         super().__init__(message)
@@ -96,19 +122,21 @@ def _inline_json_schema(schema: dict[str, Any]) -> dict[str, Any]:
     return resolved
 
 
-def _thinking_config_for_model(model: str, level: str) -> dict[str, Any] | None:
-    """Return a supported generation_config dict for the configured model."""
+def _generation_config_for_model(model: str, level: str, max_tokens: int = 6144) -> dict[str, Any]:
+    """Return a supported generation_config dict with bounded output tokens."""
     m = model.lower()
+    cfg: dict[str, Any] = {"max_output_tokens": max_tokens}
     if "gemini-4-hydrogen" in m or "gemini-4-neon" in m:
-        chosen = level if level in {"low", "medium", "high", "xhigh"} else "high"
-        return {"thinking_level": chosen}
-    if "gemini-4-carbon" in m or "gemini-4-argon" in m or "gemini-3.8" in m:
-        chosen = "high" if level == "xhigh" else (level if level in {"low", "medium", "high"} else "medium")
-        return {"thinking_level": chosen}
-    if "flash-lite" in m or "gemini-3.6" in m:
-        chosen = "high" if level == "xhigh" else (level if level in {"minimal", "low", "medium", "high"} else "low")
-        return {"thinking_level": chosen}
-    return None
+        cfg["thinking_level"] = level if level in {"low", "medium", "high", "xhigh"} else "low"
+    elif "gemini-4-carbon" in m or "gemini-4-argon" in m or "gemini-3.8" in m:
+        cfg["thinking_level"] = (
+            "high" if level == "xhigh" else (level if level in {"low", "medium", "high"} else "low")
+        )
+    elif "flash-lite" in m or "gemini-3.6" in m:
+        cfg["thinking_level"] = (
+            "high" if level == "xhigh" else (level if level in {"minimal", "low", "medium", "high"} else "low")
+        )
+    return cfg
 
 
 def _extract_external_references(interaction: Any) -> list[ExternalReference]:
@@ -151,44 +179,50 @@ def _extract_external_references(interaction: Any) -> list[ExternalReference]:
 
 
 def _classify_api_error(exc: Exception) -> GeminiServiceError:
-    """Translate SDK/HTTP exceptions into clean user-safe errors without leaking secrets."""
+    """Translate SDK/HTTP exceptions into clean user-friendly messages without exposing secrets."""
     msg = str(exc)
     lower = msg.lower()
     code_attr = getattr(exc, "code", None) or getattr(exc, "status_code", None)
 
-    if code_attr in (401, 403) or "api key not valid" in lower or "permission_denied" in lower or "unauthorized" in lower or "unauthenticated" in lower:
+    if (
+        code_attr in (401, 403)
+        or "api key not valid" in lower
+        or "permission_denied" in lower
+        or "unauthorized" in lower
+        or "unauthenticated" in lower
+    ):
         return GeminiServiceError(
             "INVALID_API_KEY",
-            "Gemini API authentication failed. Verify GEMINI_API_KEY on the server.",
+            "AI authentication failed. Check the server API key configuration or switch to basic offline review.",
             status_code=502,
             retryable=False,
         )
-    if code_attr == 429 or "resource_exhausted" in lower or "quota" in lower or "rate limit" in lower:
+    if code_attr == 429 or "resource_exhausted" in lower or "quota" in lower or "rate limit" in lower or "too_many_requests" in lower:
         return GeminiServiceError(
             "QUOTA_EXCEEDED",
-            "Gemini API quota or rate limit exceeded. Try again shortly or review in fallback mode.",
+            "The AI service rate limit or quota was temporarily reached. Try again shortly or use basic offline review.",
             status_code=429,
             retryable=True,
         )
     if "timeout" in lower or "timed out" in lower or "deadline" in lower:
         return GeminiServiceError(
             "API_TIMEOUT",
-            "Gemini API request timed out before completion.",
+            "The AI analysis took too long to respond and timed out. Retry the request or run a basic offline review.",
             status_code=504,
             retryable=True,
         )
     if "connection" in lower or "dns" in lower or "network" in lower or "name resolution" in lower or "ssl" in lower:
         return GeminiServiceError(
             "NETWORK_ERROR",
-            "Could not reach the Gemini API due to a network connectivity error.",
+            "Unable to reach the AI service due to a network issue. Check connectivity and try again.",
             status_code=503,
             retryable=True,
         )
     return GeminiServiceError(
         "GEMINI_API_ERROR",
-        f"Gemini API error ({type(exc).__name__}).",
+        "The AI service returned an unexpected error. Please retry or run a basic offline review.",
         status_code=502,
-        retryable=False,
+        retryable=True,
     )
 
 
@@ -204,12 +238,118 @@ def _strip_json_fences(raw_text: str) -> str:
     return text
 
 
+class _TopLevelJsonFieldScanner:
+    """Incrementally extracts completed top-level key/value pairs from a streamed JSON object."""
+
+    def __init__(self) -> None:
+        self._buf: list[str] = []
+        self._cursor: int = 0
+        self._in_root: bool = False
+        self._depth: int = 0
+        self._in_string: bool = False
+        self._escape: bool = False
+        self._state: str = "seek_root"  # seek_root | seek_key | read_key | seek_colon | seek_val | read_val | done
+        self._key_chars: list[str] = []
+        self._val_start: int = -1
+        self._current_key: str = ""
+
+    def feed(self, chunk: str) -> list[tuple[str, Any]]:
+        if not chunk or self._state == "done":
+            return []
+        base_idx = len(self._buf)
+        self._buf.extend(chunk)
+        completed: list[tuple[str, Any]] = []
+
+        for offset, ch in enumerate(chunk):
+            pos = base_idx + offset
+
+            if self._state == "seek_root":
+                if ch == "{":
+                    self._in_root = True
+                    self._depth = 1
+                    self._state = "seek_key"
+                continue
+
+            if self._state == "seek_key":
+                if ch == '"':
+                    self._key_chars = []
+                    self._state = "read_key"
+                elif ch == "}":
+                    self._state = "done"
+                continue
+
+            if self._state == "read_key":
+                if self._escape:
+                    self._key_chars.append(ch)
+                    self._escape = False
+                elif ch == "\\":
+                    self._escape = True
+                elif ch == '"':
+                    self._current_key = "".join(self._key_chars)
+                    self._state = "seek_colon"
+                else:
+                    self._key_chars.append(ch)
+                continue
+
+            if self._state == "seek_colon":
+                if ch == ":":
+                    self._state = "seek_val"
+                continue
+
+            if self._state == "seek_val":
+                if ch.isspace():
+                    continue
+                self._val_start = pos
+                self._state = "read_val"
+                # Fall through to process the first character of value.
+
+            if self._state == "read_val":
+                if self._in_string:
+                    if self._escape:
+                        self._escape = False
+                    elif ch == "\\":
+                        self._escape = True
+                    elif ch == '"':
+                        self._in_string = False
+                else:
+                    if ch == '"':
+                        self._in_string = True
+                    elif ch in "{[":
+                        self._depth += 1
+                    elif ch in "}]":
+                        if self._depth == 1 and ch == "}":
+                            raw_val = "".join(self._buf[self._val_start : pos]).strip()
+                            self._emit_if_valid(completed, self._current_key, raw_val)
+                            self._state = "done"
+                            self._depth = 0
+                            continue
+                        self._depth -= 1
+                    elif ch == "," and self._depth == 1:
+                        raw_val = "".join(self._buf[self._val_start : pos]).strip()
+                        self._emit_if_valid(completed, self._current_key, raw_val)
+                        self._current_key = ""
+                        self._val_start = -1
+                        self._state = "seek_key"
+
+        return completed
+
+    @staticmethod
+    def _emit_if_valid(out: list[tuple[str, Any]], key: str, raw_val: str) -> None:
+        if not key or not raw_val:
+            return
+        try:
+            out.append((key, json.loads(raw_val)))
+        except json.JSONDecodeError:
+            pass
+
+
 class GeminiAnalyzerService:
-    """Stateless wrapper around google-genai Interactions API."""
+    """Stateless wrapper around google-genai Interactions API with streaming support."""
 
     def __init__(self, config: AppConfig) -> None:
         self.config = config
         self._client: genai.Client | None = None
+        self._search_client: genai.Client | None = None
 
     def _get_client(self) -> genai.Client:
         if not self.config.ai_configured:
@@ -220,136 +360,345 @@ class GeminiAnalyzerService:
                 retryable=False,
             )
         if self._client is None:
-            # Explicit timeout (60s) and bounded retries prevent silent multi-minute SDK backoff hangs.
             self._client = genai.Client(
                 api_key=self.config.gemini_api_key,
                 http_options={
-                    "timeout": 60000,
+                    "timeout": 45000,
                     "retry_options": {
                         "attempts": 2,
-                        "initial_delay": 0.5,
-                        "max_delay": 2.0,
+                        "initial_delay": 0.4,
+                        "max_delay": 1.5,
                     },
                 },
             )
         return self._client
 
-    def _create_structured_interaction(
-        self,
-        *,
-        prompt: str,
-        system_instruction: str,
-        schema_dict: dict[str, Any],
-        use_web_search: bool = False,
-    ) -> Any:
-        client = self._get_client()
-        kwargs: dict[str, Any] = {
-            "model": self.config.gemini_model,
-            "input": prompt,
-            "system_instruction": system_instruction,
-            "store": False,
-            "response_format": {
-                "type": "text",
-                "mime_type": "application/json",
-                "schema": schema_dict,
-            },
-        }
-        gen_cfg = _thinking_config_for_model(self.config.gemini_model, self.config.thinking_level)
-        if gen_cfg:
-            kwargs["generation_config"] = gen_cfg
-        if use_web_search:
-            kwargs["tools"] = [{"type": "google_search"}]
+    def _get_search_client(self) -> genai.Client:
+        if self._search_client is None:
+            self._search_client = genai.Client(
+                api_key=self.config.gemini_api_key,
+                http_options={
+                    "timeout": 8000,
+                    "retry_options": {"attempts": 1},
+                },
+            )
+        return self._search_client
+
+    def _fetch_external_research(self, client_request: str, project_type: str) -> list[ExternalReference]:
+        """Run optional Google Search grounding only when external standards/APIs merit verification."""
+        global _search_cooldown_until
+        if not self.config.enable_web_research or not self.config.ai_configured:
+            return []
+        if not _RESEARCH_TRIGGER_RE.search(client_request):
+            return []
+        if time.monotonic() < _search_cooldown_until:
+            return []
 
         try:
-            return client.interactions.create(**kwargs)
+            client = self._get_search_client()
+            interaction = client.interactions.create(
+                model=self.config.gemini_model,
+                input=(
+                    f"Identify up to 3 authoritative external technical, compliance, or integration "
+                    f"references relevant to this {project_type} request (do not assume unstated features): "
+                    f"{client_request[:500]}"
+                ),
+                tools=[{"type": "google_search"}],
+                generation_config={"max_output_tokens": 768},
+                store=False,
+            )
+            return _extract_external_references(interaction)[:4]
         except Exception as exc:
-            # Graceful fallback without google_search if search tool is unavailable or rate-limited.
-            if use_web_search:
-                logger.warning("Google Search grounding unavailable (%s); retrying core Gemini call.", type(exc).__name__)
-                kwargs.pop("tools", None)
-                try:
-                    return client.interactions.create(**kwargs)
-                except Exception as retry_exc:
-                    raise _classify_api_error(retry_exc) from retry_exc
-            raise _classify_api_error(exc) from exc
+            err_str = str(exc).lower()
+            if "429" in err_str or "quota" in err_str or "too_many_requests" in err_str:
+                _search_cooldown_until = time.monotonic() + 300.0
+                logger.info("Google Search grounding unavailable on current quota tier; skipping for 5m.")
+            else:
+                logger.info("Optional Google Search grounding skipped (%s).", type(exc).__name__)
+            return []
 
-    def analyze_request(self, client_request: str, *, use_web_research: bool = False) -> AnalysisResult:
-        """Run Gemini structured analysis, validate JSON, and enforce Python evidence rules."""
-        schema_dict = _inline_json_schema(GeminiExtractionOutput.model_json_schema())
-        want_search = bool(use_web_research and self.config.enable_web_research)
-
-        research_note = (
-            "Optional external web research is ENABLED for this call. Use Google Search ONLY if current external technical standards, compliance rules, or third-party APIs directly clarify missing dependencies. Keep all external insights clearly separated under missing_information, pending_decisions, or project_risks—NEVER mark web search findings as confirmed_requirements."
-            if want_search
-            else "External web research is DISABLED. Rely strictly on the client request and your engineering analysis."
+    def _repair_invalid_json(
+        self,
+        *,
+        client_request: str,
+        raw_text: str,
+        schema_dict: dict[str, Any],
+    ) -> SlimGeminiExtractionOutput:
+        """Single fast schema-repair call if streamed JSON fails Pydantic validation."""
+        client = self._get_client()
+        repair_prompt = (
+            "Return ONLY valid JSON matching the required schema. "
+            "Preserve exact verbatim evidence quotes from the client request.\n\n"
+            f"ORIGINAL CLIENT REQUEST:\n{client_request}\n\n"
+            f"PREVIOUS OUTPUT:\n{raw_text[:3000]}"
         )
+        try:
+            interaction = client.interactions.create(
+                model=self.config.gemini_model,
+                input=repair_prompt,
+                system_instruction=_SYSTEM_INSTRUCTION,
+                generation_config=_generation_config_for_model(
+                    self.config.gemini_model, self.config.thinking_level, max_tokens=6144
+                ),
+                response_format={
+                    "type": "text",
+                    "mime_type": "application/json",
+                    "schema": schema_dict,
+                },
+                store=False,
+            )
+            repaired_text = getattr(interaction, "output_text", None) or ""
+            return SlimGeminiExtractionOutput.model_validate_json(_strip_json_fences(repaired_text))
+        except Exception as exc:
+            if isinstance(exc, GeminiServiceError):
+                raise
+            raise GeminiServiceError(
+                "INVALID_MODEL_JSON",
+                "The AI response could not be parsed cleanly. Please retry or run a basic offline review.",
+                status_code=502,
+                retryable=True,
+            ) from exc
+
+    def analyze_request_stream(
+        self, client_request: str, *, use_web_research: bool = True
+    ) -> Iterator[dict[str, Any]]:
+        """Stream live stage progress, progressive validated sections, and final AnalysisResult."""
+        schema_dict = _inline_json_schema(SlimGeminiExtractionOutput.model_json_schema())
+        client = self._get_client()
+
+        yield {"event": "stage", "data": {"stage": "connecting", "message": "Reading client request…"}}
 
         prompt = (
-            f"Analyze the following raw client project request.\n"
-            f"{research_note}\n\n"
-            f"--- BEGIN ORIGINAL CLIENT REQUEST ---\n"
-            f"{client_request}\n"
-            f"--- END ORIGINAL CLIENT REQUEST ---\n\n"
-            f"Return valid JSON strictly matching the requested schema."
+            "Analyze the client project request below and return valid JSON.\n\n"
+            f"CLIENT REQUEST:\n{client_request}"
         )
 
-        interaction = self._create_structured_interaction(
-            prompt=prompt,
-            system_instruction=_SYSTEM_INSTRUCTION,
-            schema_dict=schema_dict,
-            use_web_search=want_search,
-        )
+        chunks: list[str] = []
+        scanner = _TopLevelJsonFieldScanner()
+        partial_state: dict[str, Any] = {}
 
-        raw_text = getattr(interaction, "output_text", None) or ""
+        stage_messages = {
+            "project_type": "Detecting project scope…",
+            "confirmed_requirements": "Verifying evidence-backed requirements…",
+            "unclear_statements": "Identifying ambiguous wording…",
+            "missing_information": "Detecting missing project details…",
+            "pending_decisions": "Listing pending client decisions…",
+            "brief_draft": "Drafting structured project brief…",
+            "deliverables": "Generating deliverables checklist…",
+            "client_questions": "Prioritizing client clarification questions…",
+            "project_risks": "Evaluating delivery risks…",
+        }
+
+        try:
+            stream = client.interactions.create(
+                model=self.config.gemini_model,
+                input=prompt,
+                system_instruction=_SYSTEM_INSTRUCTION,
+                generation_config=_generation_config_for_model(
+                    self.config.gemini_model, self.config.thinking_level, max_tokens=6144
+                ),
+                response_format={
+                    "type": "text",
+                    "mime_type": "application/json",
+                    "schema": schema_dict,
+                },
+                store=False,
+                stream=True,
+            )
+
+            for ev in stream:
+                ev_type = getattr(ev, "event_type", None)
+                if ev_type == "step.delta":
+                    delta = getattr(ev, "delta", None)
+                    if getattr(delta, "type", None) == "text" and getattr(delta, "text", None):
+                        piece = delta.text
+                        chunks.append(piece)
+                        for key, val in scanner.feed(piece):
+                            if key in stage_messages:
+                                yield {
+                                    "event": "stage",
+                                    "data": {"stage": key, "message": stage_messages[key]},
+                                }
+                            partial_payload = self._build_partial_update(key, val, client_request, partial_state)
+                            if partial_payload:
+                                yield {"event": "partial", "data": partial_payload}
+        except Exception as exc:
+            raise _classify_api_error(exc) from exc
+
+        raw_text = "".join(chunks).strip()
         if not raw_text:
             raise GeminiServiceError(
                 "EMPTY_MODEL_RESPONSE",
-                "Gemini returned an empty response.",
+                "The AI service returned an empty response. Please retry.",
                 status_code=502,
                 retryable=True,
             )
 
-        parsed: GeminiExtractionOutput | None = None
         try:
-            parsed = GeminiExtractionOutput.model_validate_json(_strip_json_fences(raw_text))
+            parsed = SlimGeminiExtractionOutput.model_validate_json(_strip_json_fences(raw_text))
         except Exception:
-            # One safe correction attempt without storing user input on server.
-            logger.warning("Gemini JSON failed Pydantic validation; requesting safe schema repair.")
-            repair_prompt = (
-                "Your previous JSON output did not validate against the required schema. "
-                "Return ONLY corrected JSON matching every required field and array item schema, "
-                "keeping every confirmed requirement strictly verbatim-quoted from the client request below.\n\n"
-                f"ORIGINAL CLIENT REQUEST:\n{client_request}\n\n"
-                f"PREVIOUS INVALID OUTPUT:\n{raw_text[:4000]}"
-            )
-            repaired = self._create_structured_interaction(
-                prompt=repair_prompt,
-                system_instruction=_SYSTEM_INSTRUCTION,
+            logger.warning("Streamed Gemini JSON failed Pydantic validation; running single repair call.")
+            yield {"event": "stage", "data": {"stage": "validating", "message": "Validating structured analysis…"}}
+            parsed = self._repair_invalid_json(
+                client_request=client_request,
+                raw_text=raw_text,
                 schema_dict=schema_dict,
-                use_web_search=False,
             )
-            repaired_text = getattr(repaired, "output_text", None) or ""
-            try:
-                parsed = GeminiExtractionOutput.model_validate_json(_strip_json_fences(repaired_text))
-            except Exception as repair_exc:
-                raise GeminiServiceError(
-                    "INVALID_MODEL_JSON",
-                    "Gemini returned malformed JSON that failed schema validation.",
-                    status_code=502,
-                    retryable=True,
-                ) from repair_exc
 
-        ext_refs = _extract_external_references(interaction) if want_search else []
+        ext_refs: list[ExternalReference] = []
+        if use_web_research and self.config.enable_web_research and _RESEARCH_TRIGGER_RE.search(client_request):
+            yield {"event": "stage", "data": {"stage": "research", "message": "Checking external technical references…"}}
+            ext_refs = self._fetch_external_research(client_request, parsed.project_type)
 
-        return validate_and_build_result(
+        result = validate_and_build_result(
             parsed,
             client_request,
             engine="gemini",
             model=self.config.gemini_model,
-            web_research_used=want_search and bool(ext_refs),
+            web_research_used=bool(ext_refs),
             web_research_available=self.config.enable_web_research,
             external_references=ext_refs,
         )
+        yield {"event": "result", "data": result.model_dump()}
+
+    def _build_partial_update(
+        self,
+        key: str,
+        val: Any,
+        original_request: str,
+        partial_state: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        """Convert a completed streamed top-level JSON field into a safe progressive UI update."""
+        try:
+            if key == "project_type" and isinstance(val, str):
+                partial_state["project_type"] = val.strip()
+                return {"project_type": partial_state["project_type"]}
+
+            if key == "confirmed_requirements" and isinstance(val, list):
+                slim_items = [SlimConfirmedRequirement.model_validate(x) for x in val]
+                cand = [
+                    ConfirmedRequirement(
+                        id=f"req-{i}",
+                        requirement=item.requirement,
+                        evidence_quote=item.evidence_quote,
+                        explanation=item.explanation,
+                        source_label="Client Provided",
+                    )
+                    for i, item in enumerate(slim_items, start=1)
+                ]
+                verified = validate_partial_confirmed(cand, original_request)
+                partial_state["confirmed_requirements"] = verified
+                return {"confirmed_requirements": [c.model_dump() for c in verified]}
+
+            if key == "unclear_statements" and isinstance(val, list):
+                slim_items = [SlimUnclearStatement.model_validate(x) for x in val]
+                items = [
+                    UnclearStatement(
+                        id=f"unc-{i}",
+                        phrase=x.phrase,
+                        why_ambiguous=x.why_ambiguous,
+                        clarification_required=x.clarification_required,
+                        source_label="Client Provided",
+                    )
+                    for i, x in enumerate(slim_items, start=1)
+                ]
+                return {"unclear_statements": [u.model_dump() for u in items]}
+
+            if key == "missing_information" and isinstance(val, list):
+                slim_items = [SlimMissingInformation.model_validate(x) for x in val]
+                items = [
+                    MissingInformation(
+                        id=f"mis-{i}",
+                        topic=x.topic,
+                        why_needed=x.why_needed,
+                        impact=x.impact,
+                        source_label="AI Suggested",
+                    )
+                    for i, x in enumerate(slim_items, start=1)
+                ]
+                return {"missing_information": [m.model_dump() for m in items]}
+
+            if key == "pending_decisions" and isinstance(val, list):
+                slim_items = [SlimPendingDecision.model_validate(x) for x in val]
+                items = [
+                    PendingDecision(
+                        id=f"dec-{i}",
+                        decision=x.decision,
+                        options_or_context=x.options_or_context,
+                        owner=x.owner,
+                        source_label="Awaiting Confirmation",
+                    )
+                    for i, x in enumerate(slim_items, start=1)
+                ]
+                return {"pending_decisions": [d.model_dump() for d in items]}
+
+            if key == "brief_draft" and isinstance(val, dict):
+                draft = SlimBriefDraft.model_validate(val)
+                return {"brief_draft": draft.model_dump()}
+
+            if key == "deliverables" and isinstance(val, list):
+                slim_items = [SlimDeliverableItem.model_validate(x) for x in val]
+                return {
+                    "deliverables": [
+                        {
+                            "id": f"del-{i}",
+                            "title": x.title,
+                            "description": x.description,
+                            "completed": False,
+                            "source_label": "AI Suggested",
+                        }
+                        for i, x in enumerate(slim_items, start=1)
+                    ]
+                }
+
+            if key == "client_questions" and isinstance(val, list):
+                slim_items = [SlimClientQuestion.model_validate(x) for x in val]
+                return {
+                    "client_questions": [
+                        {
+                            "id": f"q-{i}",
+                            "question": x.question,
+                            "priority": x.priority,
+                            "addresses": x.addresses,
+                            "source_label": "Awaiting Confirmation",
+                        }
+                        for i, x in enumerate(slim_items, start=1)
+                    ]
+                }
+
+            if key == "project_risks" and isinstance(val, list):
+                slim_items = [SlimProjectRisk.model_validate(x) for x in val]
+                return {
+                    "project_risks": [
+                        {
+                            "id": f"risk-{i}",
+                            "risk": x.risk,
+                            "reason": x.reason,
+                            "mitigation": x.mitigation,
+                            "severity": x.severity,
+                            "source_label": "AI Suggested",
+                        }
+                        for i, x in enumerate(slim_items, start=1)
+                    ]
+                }
+        except Exception:
+            return None
+        return None
+
+    def analyze_request(self, client_request: str, *, use_web_research: bool = True) -> AnalysisResult:
+        """Synchronous convenience wrapper consuming the fast streaming pipeline."""
+        final_result: AnalysisResult | None = None
+        for event in self.analyze_request_stream(client_request, use_web_research=use_web_research):
+            if event["event"] == "result":
+                final_result = AnalysisResult.model_validate(event["data"])
+        if final_result is None:
+            raise GeminiServiceError(
+                "EMPTY_MODEL_RESPONSE",
+                "The AI analysis completed without producing a final result.",
+                status_code=502,
+                retryable=True,
+            )
+        return final_result
 
     def regenerate_brief_section(self, req: RegenerateSectionRequest) -> RegeneratedSectionOutput:
         """Regenerate one brief section using current context while preserving user edits elsewhere."""
@@ -361,6 +710,7 @@ class GeminiAnalyzerService:
                 retryable=False,
             )
 
+        client = self._get_client()
         schema_dict = _inline_json_schema(RegeneratedSectionOutput.model_json_schema())
         context_json = json.dumps(
             {
@@ -374,24 +724,36 @@ class GeminiAnalyzerService:
             ensure_ascii=False,
         )
         prompt = (
-            f"Regenerate ONLY the '{req.section_key}' field for the project brief.\n"
+            f"Regenerate ONLY '{req.section_key}' for the project brief.\n"
             f"Original client request:\n{req.original_request}\n\n"
-            f"Current context JSON:\n{context_json}\n"
+            f"Context JSON:\n{context_json}"
         )
 
-        interaction = self._create_structured_interaction(
-            prompt=prompt,
-            system_instruction=_REGENERATE_INSTRUCTION,
-            schema_dict=schema_dict,
-            use_web_search=False,
-        )
+        try:
+            interaction = client.interactions.create(
+                model=self.config.gemini_model,
+                input=prompt,
+                system_instruction=_REGENERATE_INSTRUCTION,
+                generation_config=_generation_config_for_model(
+                    self.config.gemini_model, self.config.thinking_level, max_tokens=2048
+                ),
+                response_format={
+                    "type": "text",
+                    "mime_type": "application/json",
+                    "schema": schema_dict,
+                },
+                store=False,
+            )
+        except Exception as exc:
+            raise _classify_api_error(exc) from exc
+
         raw_text = getattr(interaction, "output_text", None) or ""
         try:
             return RegeneratedSectionOutput.model_validate_json(_strip_json_fences(raw_text))
         except Exception as exc:
             raise GeminiServiceError(
                 "INVALID_MODEL_JSON",
-                "Section regeneration returned malformed JSON.",
+                "Section regeneration returned malformed data. Please retry.",
                 status_code=502,
                 retryable=True,
             ) from exc

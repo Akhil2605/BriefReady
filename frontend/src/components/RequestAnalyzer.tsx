@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { Eraser, Globe, Loader2, Sparkles, FileText, AlertCircle } from "lucide-react";
+import { Eraser, Loader2, Sparkles, FileText, AlertCircle } from "lucide-react";
 
 export const SAMPLE_CLIENT_REQUEST =
   "Build a modern website quickly. It should look attractive and be easy to use.";
@@ -11,13 +11,14 @@ interface RequestAnalyzerProps {
   formResetKey: number;
   value: string;
   onChange: (value: string) => void;
-  useWebResearch: boolean;
-  onToggleWebResearch: (next: boolean) => void;
-  webResearchAvailable: boolean;
   isAnalyzing: boolean;
+  progressMessage?: string | null;
   errorMessage: string | null;
+  errorFallbackAvailable?: boolean;
   hasExistingAnalysis: boolean;
   onAnalyze: () => void;
+  onRetryAnalyze?: () => void;
+  onRunFallback?: () => void;
   onRequestClearWorkspace: () => void;
   textareaRef: React.RefObject<HTMLTextAreaElement | null>;
 }
@@ -26,13 +27,14 @@ export function RequestAnalyzer({
   formResetKey,
   value,
   onChange,
-  useWebResearch,
-  onToggleWebResearch,
-  webResearchAvailable,
   isAnalyzing,
+  progressMessage,
   errorMessage,
+  errorFallbackAvailable = false,
   hasExistingAnalysis,
   onAnalyze,
+  onRetryAnalyze,
+  onRunFallback,
   onRequestClearWorkspace,
   textareaRef,
 }: RequestAnalyzerProps) {
@@ -177,40 +179,51 @@ export function RequestAnalyzer({
               id="client-request-error"
               ref={errorBoxRef}
               role="alert"
-              className="mt-3 flex items-start gap-2 rounded-md p-3 text-sm"
+              className="mt-3 rounded-md p-3 text-sm"
               style={{
                 backgroundColor: "var(--color-missing-bg)",
                 color: "var(--color-missing-ink)",
                 border: "1px solid var(--color-missing-border)",
               }}
             >
-              <AlertCircle size={18} strokeWidth={1.5} className="shrink-0 mt-0.5" aria-hidden="true" />
-              <span>{displayedError}</span>
+              <div className="flex items-start gap-2">
+                <AlertCircle size={18} strokeWidth={1.5} className="shrink-0 mt-0.5" aria-hidden="true" />
+                <span>{displayedError}</span>
+              </div>
+              {!clientValidationError && errorFallbackAvailable && !isAnalyzing && (
+                <div className="mt-3 flex flex-wrap items-center gap-2 pl-6">
+                  {onRetryAnalyze && (
+                    <button
+                      type="button"
+                      className="br-btn br-btn-secondary"
+                      onClick={onRetryAnalyze}
+                    >
+                      Retry Analysis
+                    </button>
+                  )}
+                  {onRunFallback && (
+                    <button
+                      type="button"
+                      className="br-btn br-btn-secondary"
+                      onClick={onRunFallback}
+                    >
+                      Run Basic Offline Review
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
-          <div className="mt-5 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-            <label className="inline-flex items-start gap-2.5 text-sm cursor-pointer">
-              <input
-                type="checkbox"
-                checked={useWebResearch}
-                disabled={isAnalyzing || !webResearchAvailable}
-                onChange={(e) => onToggleWebResearch(e.target.checked)}
-                className="mt-1 h-4 w-4 rounded"
-                style={{ accentColor: "var(--royal-indigo)" }}
-              />
-              <span>
-                <span className="inline-flex items-center gap-1.5 font-medium" style={{ color: "var(--color-ink)" }}>
-                  <Globe size={15} strokeWidth={1.5} aria-hidden="true" />
-                  <span>Include optional external web research</span>
+          <div className="mt-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="text-sm min-h-[20px]" aria-live="polite" style={{ color: "var(--color-ink-muted)" }}>
+              {isAnalyzing && (
+                <span className="inline-flex items-center gap-2 font-medium" style={{ color: "var(--primary-indigo)" }}>
+                  <Loader2 size={15} strokeWidth={1.75} className="animate-spin" aria-hidden="true" />
+                  <span>{progressMessage || "Analyzing request…"}</span>
                 </span>
-                <span className="block text-xs mt-0.5" style={{ color: "var(--color-ink-muted)" }}>
-                  {webResearchAvailable
-                    ? "Searches Google only when technical standards or third-party APIs need verification; sources stay separate from client facts."
-                    : "Unavailable when Gemini API is offline; core analysis runs via fallback."}
-                </span>
-              </span>
-            </label>
+              )}
+            </div>
 
             <button
               type="submit"
@@ -220,7 +233,7 @@ export function RequestAnalyzer({
               {isAnalyzing ? (
                 <>
                   <Loader2 size={16} strokeWidth={1.75} className="animate-spin" aria-hidden="true" />
-                  <span>Analyzing Request…</span>
+                  <span>Analyzing…</span>
                 </>
               ) : (
                 <>

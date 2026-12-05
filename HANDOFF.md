@@ -4,7 +4,7 @@
 
 BriefReady uses a single-service-capable React + Flask architecture:
 - During local development, Vite (`frontend/` on port `5173`) proxies `/api/*` to Flask (`backend/app.py` on port `5000`).
-- In production (and when `frontend/dist` is built locally), Flask directly serves `frontend/dist` alongside `/api/health`, `/api/analyze`, and `/api/regenerate-section`.
+- In production (and when `frontend/dist` is built locally), Flask directly serves `frontend/dist` alongside `/api/health`, `/api/analyze`, `/api/analyze/stream` (SSE), and `/api/regenerate-section`.
 
 ---
 
@@ -35,18 +35,18 @@ git push -u origin main
 1. Log in to [Render](https://render.com) and choose **New → Blueprint** (or **New → Web Service**) connected to your GitHub repository.
 2. Render automatically reads `render.yaml`:
    - **Build Command:** `cd frontend && npm ci && npm run build && cd .. && pip install -r requirements.txt`
-   - **Start Command:** `gunicorn backend.app:app --bind 0.0.0.0:$PORT --timeout 120 --workers 2 --threads 2`
+   - **Start Command:** `gunicorn backend.app:app --bind 0.0.0.0:$PORT --timeout 120 --workers 2 --threads 4`
    - **Health Check Path:** `/api/health`
 3. Under **Environment → Environment Variables**, add:
    - `GEMINI_API_KEY`: your Google AI Studio key (marked Secret)
-   - `GEMINI_MODEL`: `gemini-4-hydrogen`
-   - `GEMINI_THINKING_LEVEL`: `medium`
+   - `GEMINI_MODEL`: `gemini-3.5-flash-lite`
+   - `GEMINI_THINKING_LEVEL`: `low`
    - `FLASK_ENV`: `production`
    - `ENABLE_WEB_RESEARCH`: `true`
 4. Deploy and open `<your-render-url>/api/health` to confirm:
    - `"status": "ok"`
    - `"ai_configured": true`
-   - `"model": "gemini-4-hydrogen"`
+   - `"model": "gemini-3.5-flash-lite"`
 5. Open `<your-render-url>` in an incognito browser window and verify:
    - Analyze `"Build a modern website quickly. It should look attractive and be easy to use."`
    - Verify Confirmed/Unclear/Missing/Pending Decisions render with traced evidence quotes.
