@@ -1,13 +1,15 @@
-import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, Copy, Info, Loader2, RotateCcw, Trash2 } from "lucide-react";
 import {
   ApiClientError,
   analyzeClientRequestStream,
+  applyClientReply,
   generateWorkflows,
   regenerateBriefSection,
 } from "./api/client";
 import { AnalysisResults } from "./components/AnalysisResults";
 import { ClarificationQuestions } from "./components/ClarificationQuestions";
+import { ClientReplyPanel } from "./components/ClientReplyPanel";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { DeliverablesChecklist } from "./components/DeliverablesChecklist";
 import { EvidenceViewer } from "./components/EvidenceViewer";
@@ -15,6 +17,7 @@ import { Footer } from "./components/Footer";
 import { Header } from "./components/Header";
 import { LandingIntro } from "./components/LandingIntro";
 import { ProjectBriefEditor } from "./components/ProjectBriefEditor";
+import { ReadinessScoreBar } from "./components/ReadinessScoreBar";
 import { RequestAnalyzer, SAMPLE_CLIENT_REQUEST } from "./components/RequestAnalyzer";
 import { ToastRegion, type ToastItem } from "./components/ToastRegion";
 
@@ -23,17 +26,27 @@ const WorkflowPanel = lazy(() =>
 );
 import type {
   AnalysisResult,
+  ApplyReplyResponse,
   BriefSectionKey,
   ClientQuestion,
+  ConfirmedRequirement,
   DeliverableItem,
   ProjectBrief,
+  ReplyProposalItem,
+  UnclearStatement,
 } from "./types/brief";
 import type {
   StoredWorkflowBundle,
   WorkflowCategoryId,
   WorkflowDefinition,
+  WorkflowNodeStatus,
 } from "./types/workflow";
 import { formatCompleteBrief } from "./utils/formatters";
+import {
+  computeReadinessScore,
+  propagateStatusToWorkflowBundle,
+  rankAndDeduplicateQuestions,
+} from "./utils/readiness";
 import {
   buildWorkflowCacheKey,
   clearCachedWorkflowBundle,
@@ -58,6 +71,9 @@ export function App() {
   const [deliverables, setDeliverables] = useState<DeliverableItem[]>([]);
   const [questions, setQuestions] = useState<ClientQuestion[]>([]);
   const [activeQuote, setActiveQuote] = useState<string | null>(null);
+  const [activeEvidenceItemId, setActiveEvidenceItemId] = useState<string | null>(null);
+  const [evidenceScrollKey, setEvidenceScrollKey] = useState(0);
+  const [findingFocusKey, setFindingFocusKey] = useState(0);
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("all");
   const [regeneratingKey, setRegeneratingKey] = useState<BriefSectionKey | null>(null);
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
@@ -70,6 +86,13 @@ export function App() {
   const [isGeneratingWorkflow, setIsGeneratingWorkflow] = useState(false);
   const [workflowError, setWorkflowError] = useState<string | null>(null);
   const [workflowDirty, setWorkflowDirty] = useState(false);
+
+  const [replyText, setReplyText] = useState("");
+  const [isApplyingReply, setIsApplyingReply] = useState(false);
+  const [replyError, setReplyError] = useState<string | null>(null);
+  const [replyErrorFallbackAvailable, setReplyErrorFallbackAvailable] = useState(false);
+  const [replyEvaluation, setReplyEvaluation] = useState<ApplyReplyResponse | null>(null);
+  const [acceptedReplyIds, setAcceptedReplyIds] = useState<Set<string>>(new Set());
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const resultsRef = useRef<HTMLDivElement>(null);
@@ -123,10 +146,16 @@ export function App() {
       setAnalysis(result);
       setBrief(result.project_brief);
       setDeliverables(result.deliverables);
-      setQuestions(result.client_questions);
+      setQuestions(rankAndDeduplicateQuestions(result.client_questions));
       setPartialFindings(null);
       setWorkflowError(null);
       setWorkflowDirty(false);
+      setActiveEvidenceItemId(null);
+      setReplyText("");
+      setReplyError(null);
+      setReplyErrorFallbackAvailable(false);
+      setReplyEvaluation(null);
+      setAcceptedReplyIds(new Set());
       const cachedWf = loadCachedWorkflowBundle(result.original_request);
       setWorkflowBundle(cachedWf);
       if (cachedWf?.workflows[0]) {
@@ -233,7 +262,13 @@ export function App() {
     setWorkflowBundle(null);
     setWorkflowError(null);
     setWorkflowDirty(false);
+    setReplyText("");
+    setReplyError(null);
+    setReplyErrorFallbackAvailable(false);
+    setReplyEvaluation(null);
+    setAcceptedReplyIds(new Set());
     setActiveQuote(null);
+    setActiveEvidenceItemId(null);
     setAnalysisError(null);
     setErrorFallbackAvailable(false);
     setActiveTab("all");
@@ -371,10 +406,204 @@ export function App() {
   }, [analysis, pushToast, workflowBundle]);
 
   const handleSelectQuote = (quote: string) => {
+    setActiveEvidenceItemId(null);
     setActiveQuote((prev) =>
       prev && prev.toLowerCase() === quote.toLowerCase() ? null : quote
     );
+    setEvidenceScrollKey((k) => k + 1);
   };
+
+  const handleSelectEvidenceItem = (itemId: string, quote: string) => {
+    setActiveEvidenceItemId((prev) => {
+      const next = prev === itemId ? null : itemId;
+      setActiveQuote(next ? quote : null);
+      return next;
+    });
+    setEvidenceScrollKey((k) => k + 1);
+  };
+
+  const handleFocusItemFromHighlight = (itemId: string, quote: string) => {
+    setActiveEvidenceItemId(itemId);
+    setActiveQuote(quote);
+    if (activeTab !== "all" && activeTab !== "findings") {
+      setActiveTab("findings");
+    }
+    setFindingFocusKey((k) => k + 1);
+  };
+
+  const currentReadiness = useMemo(() => {
+    if (!analysis) return null;
+    return computeReadinessScore(
+      analysis.confirmed_requirements,
+      analysis.unclear_statements,
+      analysis.missing_information,
+      analysis.pending_decisions,
+      questions
+    );
+  }, [analysis, questions]);
+
+  const handleApplyReply = useCallback(
+    async (useFallback = false) => {
+      if (!analysis || isApplyingReply || !replyText.trim()) return;
+      setIsApplyingReply(true);
+      setReplyError(null);
+      setReplyErrorFallbackAvailable(false);
+      try {
+        const res = await applyClientReply(replyText, analysis, questions, {
+          useFallback,
+        });
+        setReplyEvaluation(res);
+        setAcceptedReplyIds(new Set());
+      } catch (err) {
+        if (err instanceof ApiClientError) {
+          setReplyError(err.message);
+          setReplyErrorFallbackAvailable(err.fallbackAvailable);
+        } else {
+          setReplyError("Unable to evaluate client reply right now.");
+          setReplyErrorFallbackAvailable(true);
+        }
+      } finally {
+        setIsApplyingReply(false);
+      }
+    },
+    [analysis, isApplyingReply, questions, replyText]
+  );
+
+  const acceptReplyProposals = useCallback(
+    (toAccept: ReplyProposalItem[]) => {
+      if (!analysis || toAccept.length === 0) return;
+
+      const freshAccepted = toAccept.filter(
+        (p) => p.can_accept && p.quote_verified && !acceptedReplyIds.has(p.item_id)
+      );
+      if (freshAccepted.length === 0) return;
+
+      const confirmedSet = new Map<string, ReplyProposalItem>();
+      const unclearSet = new Map<string, ReplyProposalItem>();
+      for (const p of freshAccepted) {
+        if (p.new_status === "confirmed") confirmedSet.set(p.item_id, p);
+        else if (p.new_status === "unclear") unclearSet.set(p.item_id, p);
+      }
+
+      const nextConfirmed: ConfirmedRequirement[] = [...analysis.confirmed_requirements];
+      const existingConfirmedIds = new Set(nextConfirmed.map((c) => c.id));
+      for (const [pid, prop] of confirmedSet.entries()) {
+        if (!existingConfirmedIds.has(pid)) {
+          nextConfirmed.push({
+            id: pid,
+            requirement: prop.item_label,
+            evidence_quote: prop.reply_quote,
+            explanation: prop.reason || "Confirmed via verified client reply.",
+            source_label: "Client Provided",
+            status: "confirmed",
+            start_offset: null,
+            end_offset: null,
+            evidence_verified: true,
+          });
+        }
+      }
+
+      const nextUnclear: UnclearStatement[] = [];
+      for (const u of analysis.unclear_statements) {
+        if (confirmedSet.has(u.id)) continue;
+        if (unclearSet.has(u.id)) {
+          const p = unclearSet.get(u.id)!;
+          nextUnclear.push({
+            ...u,
+            why_ambiguous: p.reason || u.why_ambiguous,
+            status: "unclear",
+          });
+        } else {
+          nextUnclear.push(u);
+        }
+      }
+
+      const nextMissing = analysis.missing_information.filter((m) => {
+        if (confirmedSet.has(m.id)) return false;
+        if (unclearSet.has(m.id)) {
+          const p = unclearSet.get(m.id)!;
+          nextUnclear.push({
+            id: m.id,
+            phrase: p.reply_quote || m.topic,
+            why_ambiguous: p.reason,
+            clarification_required: m.why_needed,
+            source_label: "Client Provided",
+            status: "unclear",
+            evidence_verified: false,
+          });
+          return false;
+        }
+        return true;
+      });
+
+      const nextPending = analysis.pending_decisions.filter((d) => {
+        if (confirmedSet.has(d.id)) return false;
+        if (unclearSet.has(d.id)) {
+          const p = unclearSet.get(d.id)!;
+          nextUnclear.push({
+            id: d.id,
+            phrase: p.reply_quote || d.decision,
+            why_ambiguous: p.reason,
+            clarification_required: d.options_or_context,
+            source_label: "Client Provided",
+            status: "unclear",
+            evidence_verified: false,
+          });
+          return false;
+        }
+        return true;
+      });
+
+      const nextReadiness = computeReadinessScore(
+        nextConfirmed,
+        nextUnclear,
+        nextMissing,
+        nextPending,
+        questions
+      );
+
+      setAnalysis((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          confirmed_requirements: nextConfirmed,
+          unclear_statements: nextUnclear,
+          missing_information: nextMissing,
+          pending_decisions: nextPending,
+          readiness: nextReadiness,
+        };
+      });
+
+      setAcceptedReplyIds((prev) => {
+        const next = new Set(prev);
+        for (const p of freshAccepted) next.add(p.item_id);
+        return next;
+      });
+
+      // Propagate status upgrades directly into live & cached workflows without extra AI calls.
+      const wfChanges = freshAccepted.map((p) => ({
+        itemId: p.item_id,
+        label: p.item_label,
+        newStatus: p.new_status as WorkflowNodeStatus,
+        replyQuote: p.reply_quote,
+      }));
+      setWorkflowBundle((prev) => {
+        const targetBundle = prev ?? loadCachedWorkflowBundle(analysis.original_request);
+        const updated = propagateStatusToWorkflowBundle(targetBundle, wfChanges);
+        if (updated) {
+          saveWorkflowBundle(analysis.original_request, updated);
+        }
+        return updated;
+      });
+
+      pushToast(
+        freshAccepted.length === 1
+          ? "Accepted 1 scope update"
+          : `Accepted ${freshAccepted.length} verified updates`
+      );
+    },
+    [acceptedReplyIds, analysis, pushToast, questions]
+  );
 
   return (
     <div id="top" className="min-h-dvh flex flex-col">
@@ -632,6 +861,9 @@ export function App() {
               </div>
             </div>
 
+            {/* Deterministic Specification Readiness Score */}
+            {currentReadiness && <ReadinessScoreBar readiness={currentReadiness} />}
+
             {/* Persistent Evidence + Active Sections (Full width for interactive Workflow canvas) */}
             {activeTab === "workflow" ? (
               <div className="space-y-6">
@@ -675,8 +907,14 @@ export function App() {
                     originalRequest={analysis.original_request}
                     projectType={analysis.project_type}
                     evidence={analysis.evidence}
+                    activeItemId={activeEvidenceItemId}
                     activeQuote={activeQuote}
-                    onClearActiveQuote={() => setActiveQuote(null)}
+                    scrollTriggerKey={evidenceScrollKey}
+                    onFocusItemFromHighlight={handleFocusItemFromHighlight}
+                    onClearActiveQuote={() => {
+                      setActiveQuote(null);
+                      setActiveEvidenceItemId(null);
+                    }}
                   />
                 )}
               </div>
@@ -686,16 +924,24 @@ export function App() {
                   originalRequest={analysis.original_request}
                   projectType={analysis.project_type}
                   evidence={analysis.evidence}
+                  activeItemId={activeEvidenceItemId}
                   activeQuote={activeQuote}
-                  onClearActiveQuote={() => setActiveQuote(null)}
+                  scrollTriggerKey={evidenceScrollKey}
+                  onFocusItemFromHighlight={handleFocusItemFromHighlight}
+                  onClearActiveQuote={() => {
+                    setActiveQuote(null);
+                    setActiveEvidenceItemId(null);
+                  }}
                 />
 
                 <div className="space-y-6 min-w-0">
                   {(activeTab === "all" || activeTab === "findings") && (
                     <AnalysisResults
                       analysis={analysis}
+                      activeItemId={activeEvidenceItemId}
                       activeQuote={activeQuote}
-                      onSelectQuote={handleSelectQuote}
+                      focusTriggerKey={findingFocusKey}
+                      onSelectEvidenceItem={handleSelectEvidenceItem}
                       onCopySection={handleCopyText}
                     />
                   )}
@@ -720,11 +966,33 @@ export function App() {
                   )}
 
                   {(activeTab === "all" || activeTab === "questions") && (
-                    <ClarificationQuestions
-                      questions={questions}
-                      onChange={setQuestions}
-                      onCopySection={handleCopyText}
-                    />
+                    <>
+                      <ClarificationQuestions
+                        questions={questions}
+                        onChange={(next) => setQuestions(rankAndDeduplicateQuestions(next))}
+                        onCopySection={handleCopyText}
+                      />
+
+                      {currentReadiness && (
+                        <ClientReplyPanel
+                          replyText={replyText}
+                          onChangeReplyText={setReplyText}
+                          isApplying={isApplyingReply}
+                          errorMessage={replyError}
+                          errorFallbackAvailable={replyErrorFallbackAvailable}
+                          evaluation={replyEvaluation}
+                          acceptedIds={acceptedReplyIds}
+                          currentReadiness={currentReadiness}
+                          onApplyReply={(useFallback) => void handleApplyReply(useFallback)}
+                          onAcceptProposal={(prop) => acceptReplyProposals([prop])}
+                          onAcceptAllVerified={() => {
+                            if (replyEvaluation) {
+                              acceptReplyProposals(replyEvaluation.proposals);
+                            }
+                          }}
+                        />
+                      )}
+                    </>
                   )}
 
                   <div className="flex justify-end">

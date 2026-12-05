@@ -17,7 +17,9 @@ Every requirement listed as confirmed must be backed by an exact verbatim quotat
 ## Key Features
 
 - **Request Analyzer**: Multiline client request input with live character counter, sample request loader, clear/reset controls, input validation, duplicate-submit protection, and live stage progress during streaming.
-- **Original Request Evidence Panel**: Preserves the unmodified client request cleanly at rest and highlights verbatim quotations on click when inspecting confirmed requirements or unclear phrases.
+- **Original Request Evidence Panel**: Renders unmodified request text split deterministically by verified character offsets (`start_offset`, `end_offset`) into plain React text + `<mark>` buttons (overlapping ranges merged, no `dangerouslySetInnerHTML`) with bidirectional click/<kbd>Enter</kbd>/<kbd>Space</kbd> scroll & focus linking and `"Verified in request"` badge gating.
+- **Specification Readiness Score & Ranked Questions**: Computes a deterministic weighted readiness score (`Critical=3`, `Important=2`, `Optional=1`; `0-39 Not ready`, `40-74 Needs clarification`, `75-100 Ready to plan`) with `"X of Y details confirmed"`, and displays deduplicated clarification questions sorted `Critical > Important > Optional` showing which gap each resolves.
+- **Client Reply Loop (`POST /api/apply-reply`)**: Evaluates a pasted client reply with one Gemini call (or explicit rule-based fallback), verifies quoted answers directly against the reply (keeping vague answers `Unclear` and never auto-applying unverified claims), previews before/after status diffs and score change, preserves manual brief edits on `Accept` / `Accept all verified`, and propagates accepted upgrades to linked workflow nodes.
 - **Four-Lens Analysis**:
   1. **Confirmed Requirements** — Explicitly stated scope with verbatim evidence quotation and explanation (`Client Provided`).
   2. **Unclear Statements** — Ambiguous words or phrases with why they are unclear and what needs defining.

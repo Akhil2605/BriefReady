@@ -1,158 +1,255 @@
+import { useEffect, useMemo, useRef } from "react";
 import type { EvidenceItem } from "../types/brief";
 
-interface EvidenceViewerProps {
-  originalRequest: string;
-  projectType: string;
-  evidence: EvidenceItem[];
-  activeQuote: string | null;
-  onClearActiveQuote: () => void;
+export interface HighlightSegment {
+  text: string;
+  start: number;
+  end: number;
+  highlighted: boolean;
+  active: boolean;
+  itemIds: string[];
 }
 
-interface TextSegment {
-  text: string;
-  highlighted: boolean;
+interface MergedRange {
+  start: number;
+  end: number;
+  itemIds: string[];
   active: boolean;
 }
 
-function buildHighlightedSegments(
+/**
+ * Resolve verified character offsets, merge overlapping ranges, and split
+ * source text into plain React text segments and semantic <mark> ranges.
+ */
+export function buildEvidenceSegments(
   source: string,
   evidence: EvidenceItem[],
+  activeItemId: string | null,
   activeQuote: string | null
-): TextSegment[] {
-  const ranges: Array<{ start: number; end: number; active: boolean }> = [];
+): HighlightSegment[] {
+  const rawRanges: Array<{ start: number; end: number; itemId: string; active: boolean }> = [];
 
   for (const item of evidence) {
-    if (item.start_index >= 0 && item.end_index > item.start_index && item.end_index <= source.length) {
-      const isActive =
+    if (item.evidence_verified === false) continue;
+    const start =
+      typeof item.start_offset === "number" && item.start_offset >= 0
+        ? item.start_offset
+        : item.start_index;
+    const end =
+      typeof item.end_offset === "number" && item.end_offset > start
+        ? item.end_offset
+        : item.end_index;
+    if (start >= 0 && end > start && end <= source.length) {
+      const matchesId = activeItemId !== null && item.item_id === activeItemId;
+      const matchesQuote =
         activeQuote !== null &&
         item.quote.trim().toLowerCase() === activeQuote.trim().toLowerCase();
-      if (isActive) {
-        ranges.push({ start: item.start_index, end: item.end_index, active: true });
-      }
+      rawRanges.push({
+        start,
+        end,
+        itemId: item.item_id,
+        active: matchesId || matchesQuote,
+      });
     }
   }
 
-  if (activeQuote) {
-    const idx = source.toLowerCase().indexOf(activeQuote.trim().toLowerCase());
+  if (rawRanges.length === 0 && activeQuote) {
+    const q = activeQuote.trim();
+    const idx = q ? source.toLowerCase().indexOf(q.toLowerCase()) : -1;
     if (idx !== -1) {
-      ranges.push({
+      rawRanges.push({
         start: idx,
-        end: idx + activeQuote.trim().length,
+        end: idx + q.length,
+        itemId: activeItemId ?? "",
         active: true,
       });
     }
   }
 
-  if (ranges.length === 0) {
-    return [{ text: source, highlighted: false, active: false }];
+  if (rawRanges.length === 0) {
+    return [
+      {
+        text: source,
+        start: 0,
+        end: source.length,
+        highlighted: false,
+        active: false,
+        itemIds: [],
+      },
+    ];
   }
 
-  // Sort by start, preferring active spans when resolving overlaps.
-  ranges.sort((a, b) => a.start - b.start || (a.active === b.active ? 0 : a.active ? -1 : 1));
+  rawRanges.sort((a, b) => a.start - b.start || a.end - b.end);
 
-  const merged: Array<{ start: number; end: number; active: boolean }> = [];
-  for (const r of ranges) {
+  const merged: MergedRange[] = [];
+  for (const r of rawRanges) {
     const prev = merged[merged.length - 1];
     if (!prev || r.start >= prev.end) {
-      merged.push({ ...r });
-    } else if (r.active && !prev.active) {
-      // Split or promote active span
-      if (r.start > prev.start) {
-        const oldEnd = prev.end;
-        prev.end = r.start;
-        merged.push({ ...r });
-        if (oldEnd > r.end) {
-          merged.push({ start: r.end, end: oldEnd, active: false });
-        }
-      } else {
-        prev.active = true;
-        prev.end = Math.max(prev.end, r.end);
-      }
+      merged.push({
+        start: r.start,
+        end: r.end,
+        itemIds: r.itemId ? [r.itemId] : [],
+        active: r.active,
+      });
     } else {
       prev.end = Math.max(prev.end, r.end);
+      if (r.itemId && !prev.itemIds.includes(r.itemId)) {
+        prev.itemIds.push(r.itemId);
+      }
       prev.active = prev.active || r.active;
     }
   }
 
-  const segments: TextSegment[] = [];
+  const segments: HighlightSegment[] = [];
   let cursor = 0;
   for (const span of merged) {
     if (span.start > cursor) {
       segments.push({
         text: source.slice(cursor, span.start),
+        start: cursor,
+        end: span.start,
         highlighted: false,
         active: false,
+        itemIds: [],
       });
     }
     segments.push({
       text: source.slice(span.start, span.end),
+      start: span.start,
+      end: span.end,
       highlighted: true,
       active: span.active,
+      itemIds: span.itemIds,
     });
     cursor = span.end;
   }
   if (cursor < source.length) {
     segments.push({
       text: source.slice(cursor),
+      start: cursor,
+      end: source.length,
       highlighted: false,
       active: false,
+      itemIds: [],
     });
   }
   return segments;
+}
+
+interface EvidenceViewerProps {
+  originalRequest: string;
+  projectType: string;
+  evidence: EvidenceItem[];
+  activeItemId: string | null;
+  activeQuote: string | null;
+  scrollTriggerKey?: number;
+  onFocusItemFromHighlight?: (itemId: string, quote: string) => void;
+  onClearActiveQuote: () => void;
 }
 
 export function EvidenceViewer({
   originalRequest,
   projectType,
   evidence,
+  activeItemId,
   activeQuote,
+  scrollTriggerKey = 0,
+  onFocusItemFromHighlight,
   onClearActiveQuote,
 }: EvidenceViewerProps) {
-  const segments = buildHighlightedSegments(originalRequest, evidence, activeQuote);
+  const segments = useMemo(
+    () => buildEvidenceSegments(originalRequest, evidence, activeItemId, activeQuote),
+    [originalRequest, evidence, activeItemId, activeQuote]
+  );
+
+  const activeMarkRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (!activeItemId && !activeQuote) return;
+    const el = activeMarkRef.current;
+    if (!el) return;
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    el.scrollIntoView({
+      behavior: reducedMotion ? "auto" : "smooth",
+      block: "nearest",
+    });
+  }, [activeItemId, activeQuote, scrollTriggerKey]);
+
+  const verifiedCount = evidence.filter((e) => e.evidence_verified !== false).length;
 
   return (
     <aside
       aria-labelledby="original-evidence-heading"
-      className="br-panel p-5 br-sticky-evidence"
+      className="br-panel p-5 br-sticky-evidence min-w-0"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-3" style={{ borderBlockEnd: "1px solid var(--color-border)" }}>
-        <div>
-          <h2 id="original-evidence-heading" className="text-base font-semibold" style={{ color: "var(--color-ink)" }}>
+      <div
+        className="flex flex-wrap items-center justify-between gap-2 pb-3"
+        style={{ borderBlockEnd: "1px solid var(--color-border)" }}
+      >
+        <div className="min-w-0">
+          <h2
+            id="original-evidence-heading"
+            className="text-base font-semibold break-words"
+            style={{ color: "var(--color-ink)" }}
+          >
             Original request evidence
           </h2>
           <p className="text-xs mt-0.5" style={{ color: "var(--color-ink-muted)" }}>
-            Unmodified source text
+            Select any linked phrase to focus its finding
           </p>
         </div>
-        <span className="br-tag br-tag-pending">{projectType}</span>
+        <span className="br-tag br-tag-pending break-words">{projectType}</span>
       </div>
 
       <div
-        className="mt-4 p-3.5 rounded-md text-sm leading-relaxed whitespace-pre-wrap"
+        className="mt-4 p-3.5 rounded-md text-sm leading-relaxed whitespace-pre-wrap break-words min-w-0"
         style={{
           backgroundColor: "var(--color-surface-raised)",
           color: "var(--color-ink)",
         }}
       >
-        {segments.map((seg, idx) =>
-          seg.highlighted ? (
+        {segments.map((seg) => {
+          if (!seg.highlighted) {
+            return <span key={`txt-${seg.start}-${seg.end}`}>{seg.text}</span>;
+          }
+
+          const linkedId = seg.itemIds[0] ?? "";
+          return (
             <mark
-              key={idx}
-              className={`br-quote-mark ${seg.active ? "br-quote-mark-active" : ""}`}
+              key={`mk-${seg.start}-${seg.end}`}
+              ref={seg.active ? activeMarkRef : undefined}
+              data-active={seg.active ? "true" : "false"}
+              data-evidence-span={`${seg.start}-${seg.end}`}
+              className={`br-quote-mark ${
+                seg.active ? "br-quote-mark-active" : "br-quote-mark-linked"
+              }`}
             >
-              {seg.text}
+              <button
+                type="button"
+                className="br-evidence-inline-btn"
+                aria-pressed={seg.active}
+                aria-label={`Jump to linked finding for phrase: ${seg.text}`}
+                onClick={() => {
+                  if (linkedId && onFocusItemFromHighlight) {
+                    onFocusItemFromHighlight(linkedId, seg.text);
+                  }
+                }}
+              >
+                {seg.text}
+              </button>
             </mark>
-          ) : (
-            <span key={idx}>{seg.text}</span>
-          )
-        )}
+          );
+        })}
       </div>
 
-      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs" style={{ color: "var(--color-ink-muted)" }}>
+      <div
+        className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs"
+        style={{ color: "var(--color-ink-muted)" }}
+      >
         <span className="br-num">
-          {evidence.length} traced span{evidence.length === 1 ? "" : "s"}
+          {verifiedCount} verified span{verifiedCount === 1 ? "" : "s"}
         </span>
-        {activeQuote && (
+        {(activeQuote || activeItemId) && (
           <button
             type="button"
             onClick={onClearActiveQuote}

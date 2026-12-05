@@ -6,6 +6,7 @@ export type SourceLabel =
 
 export type PriorityLevel = "Critical" | "Important" | "Optional";
 export type SeverityLevel = "High" | "Medium" | "Low";
+export type ItemStatus = "confirmed" | "unclear" | "missing" | "assumed";
 
 export interface ConfirmedRequirement {
   id: string;
@@ -13,6 +14,10 @@ export interface ConfirmedRequirement {
   evidence_quote: string;
   explanation: string;
   source_label: SourceLabel;
+  status?: ItemStatus;
+  start_offset?: number | null;
+  end_offset?: number | null;
+  evidence_verified?: boolean;
 }
 
 export interface UnclearStatement {
@@ -21,6 +26,10 @@ export interface UnclearStatement {
   why_ambiguous: string;
   clarification_required: string;
   source_label: SourceLabel;
+  status?: ItemStatus;
+  start_offset?: number | null;
+  end_offset?: number | null;
+  evidence_verified?: boolean;
 }
 
 export interface MissingInformation {
@@ -29,6 +38,7 @@ export interface MissingInformation {
   why_needed: string;
   impact: PriorityLevel;
   source_label: SourceLabel;
+  status?: ItemStatus;
 }
 
 export interface PendingDecision {
@@ -37,12 +47,20 @@ export interface PendingDecision {
   options_or_context: string;
   owner: string;
   source_label: SourceLabel;
+  status?: ItemStatus;
+  evidence_quote?: string;
+  start_offset?: number | null;
+  end_offset?: number | null;
+  evidence_verified?: boolean;
 }
 
 export interface EvidenceItem {
   quote: string;
   start_index: number;
   end_index: number;
+  start_offset?: number;
+  end_offset?: number;
+  evidence_verified?: boolean;
   supports_category: "confirmed_requirement" | "unclear_statement";
   item_id: string;
 }
@@ -80,6 +98,40 @@ export interface ClientQuestion {
   priority: PriorityLevel;
   addresses: string;
   source_label: SourceLabel;
+  linked_item_id?: string | null;
+}
+
+export interface ReadinessSummary {
+  score: number;
+  band: "Not ready" | "Needs clarification" | "Ready to plan";
+  confirmed_count: number;
+  total_count: number;
+  confirmed_weight: number;
+  total_weight: number;
+  label: string;
+}
+
+export interface ReplyProposalItem {
+  item_id: string;
+  category: "unclear" | "missing" | "assumed";
+  item_label: string;
+  old_status: ItemStatus;
+  new_status: ItemStatus;
+  reply_quote: string;
+  quote_verified: boolean;
+  start_offset: number | null;
+  end_offset: number | null;
+  reason: string;
+  can_accept: boolean;
+}
+
+export interface ApplyReplyResponse {
+  engine: "gemini" | "fallback";
+  model: string;
+  proposals: ReplyProposalItem[];
+  before_readiness: ReadinessSummary;
+  projected_after_readiness: ReadinessSummary;
+  fallback_reason: string;
 }
 
 export interface ProjectRisk {
@@ -122,6 +174,7 @@ export interface AnalysisResult {
   client_questions: ClientQuestion[];
   project_risks: ProjectRisk[];
   external_references: ExternalReference[];
+  readiness?: ReadinessSummary | null;
   metadata: AnalysisMetadata;
 }
 

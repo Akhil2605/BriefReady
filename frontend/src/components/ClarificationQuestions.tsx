@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Check, Copy, Pencil, Plus, Trash2, X } from "lucide-react";
 import type { ClientQuestion, PriorityLevel } from "../types/brief";
 import { formatClientQuestions } from "../utils/formatters";
+import { rankAndDeduplicateQuestions } from "../utils/readiness";
 
 interface ClarificationQuestionsProps {
   questions: ClientQuestion[];
@@ -31,6 +32,11 @@ export function ClarificationQuestions({
   const [newPriority, setNewPriority] = useState<PriorityLevel>("Important");
   const [newAddresses, setNewAddresses] = useState("");
 
+  const rankedQuestions = useMemo(
+    () => rankAndDeduplicateQuestions(questions),
+    [questions]
+  );
+
   const startEdit = (q: ClientQuestion) => {
     setEditingId(q.id);
     setEditQuestion(q.question);
@@ -42,15 +48,17 @@ export function ClarificationQuestions({
     const cleanQ = editQuestion.trim();
     if (!cleanQ) return;
     onChange(
-      questions.map((item) =>
-        item.id === id
-          ? {
-              ...item,
-              question: cleanQ,
-              priority: editPriority,
-              addresses: editAddresses.trim() || item.addresses,
-            }
-          : item
+      rankAndDeduplicateQuestions(
+        questions.map((item) =>
+          item.id === id
+            ? {
+                ...item,
+                question: cleanQ,
+                priority: editPriority,
+                addresses: editAddresses.trim() || item.addresses,
+              }
+            : item
+        )
       )
     );
     setEditingId(null);
@@ -72,7 +80,7 @@ export function ClarificationQuestions({
       addresses: newAddresses.trim() || "Scope clarification",
       source_label: "Awaiting Confirmation",
     };
-    onChange([...questions, item]);
+    onChange(rankAndDeduplicateQuestions([...questions, item]));
     setNewQuestion("");
     setNewAddresses("");
   };
@@ -94,10 +102,10 @@ export function ClarificationQuestions({
 
         <button
           type="button"
-          className="br-btn br-btn-secondary"
-          disabled={questions.length === 0}
+          className="br-btn br-btn-secondary shrink-0"
+          disabled={rankedQuestions.length === 0}
           onClick={() =>
-            onCopySection("All client questions", formatClientQuestions(questions))
+            onCopySection("All client questions", formatClientQuestions(rankedQuestions))
           }
         >
           <Copy size={15} strokeWidth={1.5} aria-hidden="true" />
@@ -105,14 +113,14 @@ export function ClarificationQuestions({
         </button>
       </div>
 
-      {questions.length === 0 ? (
+      {rankedQuestions.length === 0 ? (
         <p className="text-sm py-5" style={{ color: "var(--color-ink-muted)" }}>
           No clarification questions currently listed. Add one below if needed.
         </p>
       ) : (
         <div className="mt-4 space-y-6">
           {PRIORITY_GROUPS.map((priority) => {
-            const groupItems = questions.filter((q) => q.priority === priority);
+            const groupItems = rankedQuestions.filter((q) => q.priority === priority);
             if (groupItems.length === 0) return null;
 
             return (
@@ -205,20 +213,21 @@ export function ClarificationQuestions({
                             </div>
                           </div>
                         ) : (
-                          <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
-                            <div className="min-w-0">
+                          <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between min-w-0">
+                            <div className="min-w-0 flex-1 space-y-1.5">
                               <p
-                                className="text-sm font-medium br-prose"
+                                className="text-sm font-medium br-prose break-words"
                                 style={{ color: "var(--color-ink)" }}
                               >
                                 {q.question}
                               </p>
-                              <p
-                                className="text-xs mt-1"
-                                style={{ color: "var(--color-ink-muted)" }}
-                              >
-                                Addresses: {q.addresses}
-                              </p>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span
+                                  className="br-tag br-tag-neutral br-status-tag break-words"
+                                >
+                                  Resolves gap: {q.addresses}
+                                </span>
+                              </div>
                             </div>
 
                             <div className="flex items-center gap-1 shrink-0">

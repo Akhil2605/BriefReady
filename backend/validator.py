@@ -21,10 +21,13 @@ from backend.schemas import (
     EvidenceItem,
     ExternalReference,
     GeminiExtractionOutput,
+    ItemStatus,
     MissingInformation,
     PendingDecision,
     ProjectBrief,
     ProjectRisk,
+    ReadinessSummary,
+    ReplyProposalItem,
     SlimGeminiExtractionOutput,
     UnclearStatement,
     hydrate_slim_extraction,
@@ -156,31 +159,31 @@ def _tokenize(text: str) -> set[str]:
 def find_evidence_span(original_request: str, quote: str) -> tuple[str, int, int] | None:
     """Locate a verbatim or whitespace-normalized quote inside original_request.
 
-    Returns (matched_text, start_index, end_index) or None if not found.
+    Handles exact, Unicode case-insensitive, and whitespace-normalized matching.
+    Returns (matched_text, start_offset, end_offset) or None if not found.
     """
     cleaned = quote.strip().strip("\"'`“”‘’")
-    if len(cleaned) < 2:
+    if len(cleaned) < 2 or not original_request:
         return None
 
-    # 1. Exact match
+    # 1. Exact substring match
     idx = original_request.find(cleaned)
     if idx != -1:
-        return original_request[idx : idx + len(cleaned)], idx, idx + len(cleaned)
+        end = idx + len(cleaned)
+        return original_request[idx:end], idx, end
 
-    # 2. Case-insensitive match
-    lower_req = original_request.lower()
-    lower_q = cleaned.lower()
-    idx = lower_req.find(lower_q)
-    if idx != -1:
-        return original_request[idx : idx + len(cleaned)], idx, idx + len(cleaned)
+    # 2. Direct Unicode case-insensitive match preserving original offsets
+    m_ci = re.search(re.escape(cleaned), original_request, re.IGNORECASE)
+    if m_ci:
+        return original_request[m_ci.start() : m_ci.end()], m_ci.start(), m_ci.end()
 
-    # 3. Whitespace/punctuation tolerant regex match on original_request
-    words = [re.escape(w) for w in re.findall(r"[A-Za-z0-9'-]+", cleaned)]
-    if words:
-        pattern = r"[\s,.;:!?\"'()-]*".join(words)
-        m = re.search(pattern, original_request, re.IGNORECASE)
-        if m:
-            return original_request[m.start() : m.end()], m.start(), m.end()
+    # 3. Whitespace-normalized Unicode token match (handles multi-spaces/newlines)
+    tokens = [t for t in re.split(r"\s+", cleaned) if t]
+    if tokens:
+        pattern = r"\s+".join(re.escape(t) for t in tokens)
+        m_ws = re.search(pattern, original_request, re.IGNORECASE)
+        if m_ws:
+            return original_request[m_ws.start() : m_ws.end()], m_ws.start(), m_ws.end()
 
     return None
 
@@ -413,7 +416,7 @@ def validate_partial_confirmed(
         span = find_evidence_span(original_request, req.evidence_quote)
         if span is None:
             continue
-        matched_quote, _, _ = span
+        matched_quote, start_off, end_off = span
         if _has_ungrounded_assumption(req.requirement, original_request):
             continue
         if _is_purely_subjective_claim(req.requirement, matched_quote):
@@ -426,6 +429,10 @@ def validate_partial_confirmed(
                 explanation=_normalize_whitespace(req.explanation)
                 or "Explicitly stated in the client request.",
                 source_label="Client Provided",
+                status="confirmed",
+                start_offset=start_off,
+                end_offset=end_off,
+                evidence_verified=True,
             )
         )
     deduped, _ = _deduplicate_confirmed(verified)
@@ -458,24 +465,29 @@ def validate_and_build_result(
         span = find_evidence_span(original_request, req.evidence_quote)
         if span is None:
             validation_notes.append(
-                f"Downgraded unverified requirement '{req.requirement}' because quotation '{req.evidence_quote}' was not found in the original request."
+                f"Downgraded unverified requirement '{req.requirement}' to Assumed because quotation '{req.evidence_quote}' was not found in the original request."
             )
             validated_decisions.append(
                 PendingDecision(
                     id=f"dec-val-{idx}",
-                    decision=f"Confirm whether '{req.requirement}' is required",
-                    options_or_context="Proposed during analysis without a matching quotation in the client request.",
+                    decision=req.requirement,
+                    options_or_context="Downgraded from Confirmed to Assumed: evidence quotation was not found in the original client request.",
                     owner="Client",
-                    source_label="Awaiting Confirmation",
+                    source_label="AI Suggested",
+                    status="assumed",
+                    evidence_quote=req.evidence_quote,
+                    start_offset=None,
+                    end_offset=None,
+                    evidence_verified=False,
                 )
             )
             continue
 
-        matched_quote, _, _ = span
+        matched_quote, start_off, end_off = span
         assumption_reason = _has_ungrounded_assumption(req.requirement, original_request)
         if assumption_reason:
             validation_notes.append(
-                f"Downgraded '{req.requirement}' to Pending Decisions: {assumption_reason}"
+                f"Downgraded '{req.requirement}' to Assumed (AI Suggested): {assumption_reason}"
             )
             validated_decisions.append(
                 PendingDecision(
@@ -483,7 +495,12 @@ def validate_and_build_result(
                     decision=req.requirement,
                     options_or_context=f"Downgraded by validation: {assumption_reason}",
                     owner="Client",
-                    source_label="Awaiting Confirmation",
+                    source_label="AI Suggested",
+                    status="assumed",
+                    evidence_quote=req.evidence_quote,
+                    start_offset=start_off,
+                    end_offset=end_off,
+                    evidence_verified=False,
                 )
             )
             continue
@@ -499,6 +516,10 @@ def validate_and_build_result(
                     why_ambiguous="Subjective quality descriptor without measurable criteria.",
                     clarification_required=f"Ask the client to define concrete expectations for '{matched_quote}'.",
                     source_label="Client Provided",
+                    status="unclear",
+                    start_offset=start_off,
+                    end_offset=end_off,
+                    evidence_verified=True,
                 )
             )
             continue
@@ -511,6 +532,10 @@ def validate_and_build_result(
                 explanation=_normalize_whitespace(req.explanation)
                 or "Explicitly stated in the client request.",
                 source_label="Client Provided",
+                status="confirmed",
+                start_offset=start_off,
+                end_offset=end_off,
+                evidence_verified=True,
             )
         )
 
@@ -539,6 +564,10 @@ def validate_and_build_result(
                 why_ambiguous=why,
                 clarification_required=clar,
                 source_label="Client Provided" if span else "AI Suggested",
+                status="unclear",
+                start_offset=span[1] if span else None,
+                end_offset=span[2] if span else None,
+                evidence_verified=bool(span),
             )
         )
     cleaned_unclear = _deduplicate_unclear(cleaned_unclear)
@@ -552,6 +581,7 @@ def validate_and_build_result(
                 why_needed=_normalize_whitespace(m.why_needed),
                 impact=m.impact,
                 source_label="AI Suggested",
+                status="missing",
             )
             for i, m in enumerate(validated_missing, start=1)
             if m.topic.strip()
@@ -565,7 +595,12 @@ def validate_and_build_result(
                 decision=_normalize_whitespace(d.decision),
                 options_or_context=_normalize_whitespace(d.options_or_context),
                 owner=_normalize_whitespace(d.owner) or "Client",
-                source_label="Awaiting Confirmation",
+                source_label=d.source_label,
+                status="assumed",
+                evidence_quote=d.evidence_quote,
+                start_offset=d.start_offset,
+                end_offset=d.end_offset,
+                evidence_verified=bool(d.evidence_verified),
             )
             for i, d in enumerate(validated_decisions, start=1)
             if d.decision.strip()
@@ -594,10 +629,14 @@ def validate_and_build_result(
                 priority=q.priority,
                 addresses=_normalize_whitespace(q.addresses) or "Project scope clarification",
                 source_label="Awaiting Confirmation",
+                linked_item_id=q.linked_item_id,
             )
             for i, q in enumerate(raw.client_questions, start=1)
             if q.question.strip()
         ]
+    )
+    cleaned_questions = _link_questions_to_items(
+        cleaned_questions, cleaned_unclear, cleaned_missing, cleaned_decisions
     )
 
     cleaned_risks = _deduplicate_risks(
@@ -618,27 +657,29 @@ def validate_and_build_result(
     # 4. Build traceable evidence index strictly from verified spans in original_request.
     evidence: list[EvidenceItem] = []
     for req in validated_confirmed:
-        span = find_evidence_span(original_request, req.evidence_quote)
-        if span:
-            matched, start, end = span
+        if req.evidence_verified and req.start_offset is not None and req.end_offset is not None:
             evidence.append(
                 EvidenceItem(
-                    quote=matched,
-                    start_index=start,
-                    end_index=end,
+                    quote=req.evidence_quote,
+                    start_index=req.start_offset,
+                    end_index=req.end_offset,
+                    start_offset=req.start_offset,
+                    end_offset=req.end_offset,
+                    evidence_verified=True,
                     supports_category="confirmed_requirement",
                     item_id=req.id,
                 )
             )
     for unc in cleaned_unclear:
-        span = find_evidence_span(original_request, unc.phrase)
-        if span:
-            matched, start, end = span
+        if unc.evidence_verified and unc.start_offset is not None and unc.end_offset is not None:
             evidence.append(
                 EvidenceItem(
-                    quote=matched,
-                    start_index=start,
-                    end_index=end,
+                    quote=unc.phrase,
+                    start_index=unc.start_offset,
+                    end_index=unc.end_offset,
+                    start_offset=unc.start_offset,
+                    end_offset=unc.end_offset,
+                    evidence_verified=True,
                     supports_category="unclear_statement",
                     item_id=unc.id,
                 )
@@ -664,6 +705,14 @@ def validate_and_build_result(
         fallback_reason=fallback_reason,
     )
 
+    readiness = compute_readiness_score(
+        validated_confirmed,
+        cleaned_unclear,
+        cleaned_missing,
+        cleaned_decisions,
+        cleaned_questions,
+    )
+
     return AnalysisResult(
         project_type=_normalize_whitespace(raw.project_type) or "General Software Project",
         original_request=original_request,
@@ -677,5 +726,340 @@ def validate_and_build_result(
         client_questions=cleaned_questions,
         project_risks=cleaned_risks,
         external_references=external_references or [],
+        readiness=readiness,
         metadata=metadata,
     )
+
+
+_STOPWORDS = {
+    "the", "a", "an", "is", "are", "was", "were", "be", "to", "of", "in",
+    "on", "for", "and", "or", "with", "that", "this", "what", "which", "who",
+    "when", "where", "how", "should", "must", "need", "needs", "client",
+    "project", "required", "missing", "clarify", "confirm", "specify",
+}
+
+_PRIORITY_WEIGHTS: dict[str, int] = {
+    "Critical": 3,
+    "Important": 2,
+    "Optional": 1,
+}
+
+_VAGUE_REPLY_RE = re.compile(
+    r"\b(?:maybe|tbd|to\s+be\s+decided|later|not\s+sure|unsure|let\s+you\s+know|"
+    r"depends|probably|whatever|anything\s+works|up\s+to\s+you|asap|soon|quick(?:ly)?|"
+    r"fast|modern|attractive|nice|clean|sleek|good|great|easy\s+to\s+use|"
+    r"user[- ]friendly|intuitive|scalable|robust|flexible|looks\s+good|not\s+decided|"
+    r"undecided|no\s+idea|same\s+as\s+before)\b",
+    re.IGNORECASE,
+)
+
+_CONCRETE_REPLY_SIGNAL_RE = re.compile(
+    r"(?:\d|\$|₹|€|£|\b(?:home|about|contact|pricing|catalog|cart|checkout|login|register|"
+    r"signup|dashboard|profile|admin|search|faq|privacy|terms|upi|stripe|paypal|"
+    r"razorpay|python|sqlite|postgres|postgresql|mysql|mongodb|react|next\.?js|flask|"
+    r"django|aws|vercel|render|android|ios|web|mobile|wcag|oauth|jwt|english|hindi|"
+    r"spanish|b2b|b2c|monday|tuesday|wednesday|thursday|friday|january|february|"
+    r"march|april|may|june|july|august|september|october|november|december|yes|no)\b)",
+    re.IGNORECASE,
+)
+
+
+def _meaningful_tokens(text: str) -> set[str]:
+    return {t for t in _tokenize(text) if len(t) > 2 and t not in _STOPWORDS}
+
+
+def _match_question_for_item(
+    item_id: str,
+    item_text: str,
+    questions: list[ClientQuestion],
+) -> ClientQuestion | None:
+    for q in questions:
+        if q.linked_item_id and q.linked_item_id == item_id:
+            return q
+
+    item_tokens = _meaningful_tokens(item_text)
+    if not item_tokens:
+        return None
+
+    best_q: ClientQuestion | None = None
+    best_score = 0.0
+    for q in questions:
+        q_tokens = _meaningful_tokens(f"{q.addresses} {q.question}")
+        if not q_tokens:
+            continue
+        overlap = len(item_tokens & q_tokens)
+        if overlap == 0:
+            continue
+        sim = overlap / max(1, min(len(item_tokens), len(q_tokens)))
+        if (overlap >= 2 or sim >= 0.4) and sim > best_score:
+            best_score = sim
+            best_q = q
+    return best_q
+
+
+def _link_questions_to_items(
+    questions: list[ClientQuestion],
+    unclear: list[UnclearStatement],
+    missing: list[MissingInformation],
+    pending: list[PendingDecision],
+) -> list[ClientQuestion]:
+    open_candidates: list[tuple[str, str]] = (
+        [(u.id, f"{u.phrase} {u.clarification_required}") for u in unclear]
+        + [(m.id, f"{m.topic} {m.why_needed}") for m in missing]
+        + [(p.id, f"{p.decision} {p.options_or_context}") for p in pending]
+    )
+    linked: list[ClientQuestion] = []
+    for q in questions:
+        if q.linked_item_id:
+            linked.append(q)
+            continue
+        q_tokens = _meaningful_tokens(f"{q.addresses} {q.question}")
+        best_id: str | None = None
+        best_sim = 0.0
+        for item_id, item_text in open_candidates:
+            it = _meaningful_tokens(item_text)
+            if not it or not q_tokens:
+                continue
+            overlap = len(q_tokens & it)
+            if overlap == 0:
+                continue
+            sim = overlap / max(1, min(len(q_tokens), len(it)))
+            if (overlap >= 2 or sim >= 0.4) and sim > best_sim:
+                best_sim = sim
+                best_id = item_id
+        linked.append(q.model_copy(update={"linked_item_id": best_id}))
+    return linked
+
+
+def compute_readiness_score(
+    confirmed: list[ConfirmedRequirement],
+    unclear: list[UnclearStatement],
+    missing: list[MissingInformation],
+    pending: list[PendingDecision],
+    questions: list[ClientQuestion],
+) -> ReadinessSummary:
+    """Compute deterministic readiness score strictly from weighted item counts."""
+    confirmed_weight = 0
+    for c in confirmed:
+        q = _match_question_for_item(c.id, f"{c.requirement} {c.evidence_quote}", questions)
+        w = _PRIORITY_WEIGHTS.get(q.priority, 2) if q else 2
+        confirmed_weight += w
+
+    open_weight = 0
+    for u in unclear:
+        q = _match_question_for_item(u.id, f"{u.phrase} {u.clarification_required}", questions)
+        open_weight += _PRIORITY_WEIGHTS.get(q.priority, 2) if q else 2
+
+    for m in missing:
+        q = _match_question_for_item(m.id, f"{m.topic} {m.why_needed}", questions)
+        fallback_w = _PRIORITY_WEIGHTS.get(m.impact, 2)
+        open_weight += _PRIORITY_WEIGHTS.get(q.priority, fallback_w) if q else fallback_w
+
+    for p in pending:
+        q = _match_question_for_item(p.id, f"{p.decision} {p.options_or_context}", questions)
+        open_weight += _PRIORITY_WEIGHTS.get(q.priority, 2) if q else 2
+
+    total_weight = confirmed_weight + open_weight
+    confirmed_count = len(confirmed)
+    total_count = confirmed_count + len(unclear) + len(missing) + len(pending)
+
+    if total_weight == 0 or total_count == 0:
+        score = 0
+    else:
+        score = max(0, min(100, round((confirmed_weight / total_weight) * 100)))
+
+    if score <= 39:
+        band = "Not ready"
+    elif score <= 74:
+        band = "Needs clarification"
+    else:
+        band = "Ready to plan"
+
+    return ReadinessSummary(
+        score=score,
+        band=band,  # type: ignore[arg-type]
+        confirmed_count=confirmed_count,
+        total_count=total_count,
+        confirmed_weight=confirmed_weight,
+        total_weight=total_weight,
+        label=f"{confirmed_count} of {total_count} details confirmed",
+    )
+
+
+def is_vague_reply_answer(quote: str) -> bool:
+    """Return True if reply snippet lacks measurable/concrete scope criteria."""
+    cleaned = _normalize_whitespace(quote)
+    if len(cleaned) < 2:
+        return True
+    if _is_purely_subjective_claim(cleaned, cleaned):
+        return True
+    if _VAGUE_REPLY_RE.search(cleaned) and not _CONCRETE_REPLY_SIGNAL_RE.search(cleaned):
+        return True
+    # Pure negation / deferral without specifics
+    low = cleaned.lower()
+    if low in {"none", "n/a", "skip", "unknown", "tbd", "later"}:
+        return True
+    return False
+
+
+def verify_reply_proposals(
+    raw_proposals: list[tuple[str, ItemStatus, str, str]],
+    client_reply: str,
+    confirmed: list[ConfirmedRequirement],
+    unclear: list[UnclearStatement],
+    missing: list[MissingInformation],
+    pending: list[PendingDecision],
+    questions: list[ClientQuestion],
+) -> tuple[list[ReplyProposalItem], ReadinessSummary, ReadinessSummary]:
+    """Verify every proposed reply quote against client_reply and enforce readiness math."""
+    open_lookup: dict[str, tuple[str, str, ItemStatus]] = {}
+    for u in unclear:
+        open_lookup[u.id] = ("unclear", u.phrase, "unclear")
+    for m in missing:
+        open_lookup[m.id] = ("missing", m.topic, "missing")
+    for p in pending:
+        open_lookup[p.id] = ("assumed", p.decision, "assumed")
+
+    verified_items: list[ReplyProposalItem] = []
+    seen_ids: set[str] = set()
+
+    for item_id, proposed_status, raw_quote, reason in raw_proposals:
+        if item_id in seen_ids or item_id not in open_lookup:
+            continue
+        seen_ids.add(item_id)
+        category, item_label, old_status = open_lookup[item_id]
+        span = find_evidence_span(client_reply, raw_quote)
+
+        if span is None:
+            verified_items.append(
+                ReplyProposalItem(
+                    item_id=item_id,
+                    category=category,  # type: ignore[arg-type]
+                    item_label=item_label,
+                    old_status=old_status,
+                    new_status=old_status,
+                    reply_quote=raw_quote.strip(),
+                    quote_verified=False,
+                    start_offset=None,
+                    end_offset=None,
+                    reason=(
+                        "Quotation was not found verbatim in the client's reply; status kept unchanged."
+                        if raw_quote.strip()
+                        else "No supporting answer found in the client's reply."
+                    ),
+                    can_accept=False,
+                )
+            )
+            continue
+
+        matched_quote, start_off, end_off = span
+        vague = is_vague_reply_answer(matched_quote)
+        if vague and proposed_status == "confirmed":
+            verified_items.append(
+                ReplyProposalItem(
+                    item_id=item_id,
+                    category=category,  # type: ignore[arg-type]
+                    item_label=item_label,
+                    old_status=old_status,
+                    new_status="unclear",
+                    reply_quote=matched_quote,
+                    quote_verified=True,
+                    start_offset=start_off,
+                    end_offset=end_off,
+                    reason="Reply phrase remains subjective or non-committal without concrete specs; status stays Unclear.",
+                    can_accept=(old_status != "unclear"),
+                )
+            )
+            continue
+
+        effective_status: ItemStatus = proposed_status
+        verified_items.append(
+            ReplyProposalItem(
+                item_id=item_id,
+                category=category,  # type: ignore[arg-type]
+                item_label=item_label,
+                old_status=old_status,
+                new_status=effective_status,
+                reply_quote=matched_quote,
+                quote_verified=True,
+                start_offset=start_off,
+                end_offset=end_off,
+                reason=_normalize_whitespace(reason) or "Supported directly by quotation from client reply.",
+                can_accept=(effective_status != old_status and effective_status in {"confirmed", "unclear"}),
+            )
+        )
+
+    before_readiness = compute_readiness_score(confirmed, unclear, missing, pending, questions)
+
+    # Simulate accepting all verified upgrades for accurate before/after score comparison.
+    sim_confirmed = list(confirmed)
+    sim_unclear = list(unclear)
+    sim_missing = list(missing)
+    sim_pending = list(pending)
+    upgraded_to_confirmed = {
+        p.item_id: p for p in verified_items if p.can_accept and p.new_status == "confirmed"
+    }
+    moved_to_unclear = {
+        p.item_id: p for p in verified_items if p.can_accept and p.new_status == "unclear"
+    }
+
+    for pid, prop in upgraded_to_confirmed.items():
+        sim_confirmed.append(
+            ConfirmedRequirement(
+                id=pid,
+                requirement=prop.item_label,
+                evidence_quote=prop.reply_quote,
+                explanation=prop.reason,
+                source_label="Client Provided",
+                status="confirmed",
+                start_offset=prop.start_offset,
+                end_offset=prop.end_offset,
+                evidence_verified=True,
+            )
+        )
+    sim_unclear = [u for u in sim_unclear if u.id not in upgraded_to_confirmed]
+    sim_missing_kept: list[MissingInformation] = []
+    for m in sim_missing:
+        if m.id in upgraded_to_confirmed:
+            continue
+        if m.id in moved_to_unclear:
+            p = moved_to_unclear[m.id]
+            sim_unclear.append(
+                UnclearStatement(
+                    id=m.id,
+                    phrase=p.reply_quote or m.topic,
+                    why_ambiguous=p.reason,
+                    clarification_required=m.why_needed,
+                    source_label="Client Provided",
+                    status="unclear",
+                    evidence_verified=False,
+                )
+            )
+            continue
+        sim_missing_kept.append(m)
+
+    sim_pending_kept: list[PendingDecision] = []
+    for pd in sim_pending:
+        if pd.id in upgraded_to_confirmed:
+            continue
+        if pd.id in moved_to_unclear:
+            p = moved_to_unclear[pd.id]
+            sim_unclear.append(
+                UnclearStatement(
+                    id=pd.id,
+                    phrase=p.reply_quote or pd.decision,
+                    why_ambiguous=p.reason,
+                    clarification_required=pd.options_or_context,
+                    source_label="Client Provided",
+                    status="unclear",
+                    evidence_verified=False,
+                )
+            )
+            continue
+        sim_pending_kept.append(pd)
+
+    after_readiness = compute_readiness_score(
+        sim_confirmed, sim_unclear, sim_missing_kept, sim_pending_kept, questions
+    )
+
+    return verified_items, before_readiness, after_readiness

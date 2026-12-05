@@ -837,10 +837,11 @@ function InnerWorkflowCanvas({
                     }
                     className="br-field text-xs"
                   >
-                    <option value="confirmed">Confirmed</option>
+                    <option value="confirmed">Confirmed (Client Provided)</option>
                     <option value="unclear">Unclear</option>
                     <option value="missing">Missing</option>
-                    <option value="pending">Pending</option>
+                    <option value="assumed">Assumed (AI Suggested)</option>
+                    <option value="pending">Pending confirmation</option>
                     <option value="custom">Edited</option>
                   </select>
                 </div>

@@ -88,12 +88,23 @@ def test_analyze_rejects_empty_and_overlong_input():
 
 
 def test_analyze_does_not_silently_convert_timeout_to_fallback():
-    app_ok = create_app(config=_cfg(), analyzer_service=_MockGeminiSuccess())
+    call_counter = {"count": 0}
+
+    class _CountingGemini(_MockGeminiSuccess):
+        def analyze_request(self, client_request: str, *, use_web_research: bool = True):
+            call_counter["count"] += 1
+            return super().analyze_request(client_request, use_web_research=use_web_research)
+
+    app_ok = create_app(config=_cfg(), analyzer_service=_CountingGemini())
     resp_ok = app_ok.test_client().post(
         "/api/analyze", json={"client_request": "Create an e-commerce website."}
     )
     assert resp_ok.status_code == 200
-    assert resp_ok.get_json()["metadata"]["engine"] == "gemini"
+    body_ok = resp_ok.get_json()
+    assert body_ok["metadata"]["engine"] == "gemini"
+    assert call_counter["count"] == 1
+    assert body_ok["confirmed_requirements"][0]["evidence_verified"] is True
+    assert body_ok["confirmed_requirements"][0]["start_offset"] >= 0
 
     app_timeout = create_app(
         config=_cfg(),

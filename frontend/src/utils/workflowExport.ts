@@ -124,7 +124,7 @@ function statusColors(
     bg: palette.lavender,
     ink: palette.primaryIndigo,
     border: status === "custom" ? palette.electricIndigo : palette.softViolet,
-    label: status === "custom" ? "Edited" : "Pending",
+    label: status === "custom" ? "Edited" : "Assumed",
   };
 }
 

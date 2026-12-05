@@ -14,6 +14,7 @@ SourceLabel = Literal[
 
 PriorityLevel = Literal["Critical", "Important", "Optional"]
 SeverityLevel = Literal["High", "Medium", "Low"]
+ItemStatus = Literal["confirmed", "unclear", "missing", "assumed"]
 
 
 class ConfirmedRequirement(BaseModel):
@@ -24,6 +25,10 @@ class ConfirmedRequirement(BaseModel):
     )
     explanation: str = Field(description="Concise explanation of what the client explicitly requested.")
     source_label: SourceLabel = Field(default="Client Provided")
+    status: ItemStatus = Field(default="confirmed")
+    start_offset: int | None = Field(default=None)
+    end_offset: int | None = Field(default=None)
+    evidence_verified: bool = Field(default=False)
 
 
 class UnclearStatement(BaseModel):
@@ -32,6 +37,10 @@ class UnclearStatement(BaseModel):
     why_ambiguous: str = Field(description="Why this phrasing can be interpreted in multiple ways.")
     clarification_required: str = Field(description="Specific detail the client must define.")
     source_label: SourceLabel = Field(default="Client Provided")
+    status: ItemStatus = Field(default="unclear")
+    start_offset: int | None = Field(default=None)
+    end_offset: int | None = Field(default=None)
+    evidence_verified: bool = Field(default=False)
 
 
 class MissingInformation(BaseModel):
@@ -40,6 +49,7 @@ class MissingInformation(BaseModel):
     why_needed: str = Field(description="Why this detail is needed before work begins.")
     impact: PriorityLevel = Field(description="Critical, Important, or Optional.")
     source_label: SourceLabel = Field(default="AI Suggested")
+    status: ItemStatus = Field(default="missing")
 
 
 class PendingDecision(BaseModel):
@@ -48,12 +58,20 @@ class PendingDecision(BaseModel):
     options_or_context: str = Field(description="Context or options to evaluate with the client.")
     owner: str = Field(description="Who must approve (e.g. Client, Client & Delivery Team).")
     source_label: SourceLabel = Field(default="Awaiting Confirmation")
+    status: ItemStatus = Field(default="assumed")
+    evidence_quote: str = Field(default="")
+    start_offset: int | None = Field(default=None)
+    end_offset: int | None = Field(default=None)
+    evidence_verified: bool = Field(default=False)
 
 
 class EvidenceItem(BaseModel):
     quote: str = Field(description="Exact substring in original_request.")
     start_index: int = Field(description="0-based start offset in original_request, or -1 if normalized match.")
     end_index: int = Field(description="0-based exclusive end offset in original_request, or -1.")
+    start_offset: int = Field(default=-1)
+    end_offset: int = Field(default=-1)
+    evidence_verified: bool = Field(default=True)
     supports_category: Literal["confirmed_requirement", "unclear_statement"]
     item_id: str
 
@@ -92,6 +110,17 @@ class ClientQuestion(BaseModel):
     priority: PriorityLevel = Field(description="Critical, Important, or Optional.")
     addresses: str = Field(description="Which unclear statement or missing requirement this question resolves.")
     source_label: SourceLabel = Field(default="Awaiting Confirmation")
+    linked_item_id: str | None = Field(default=None)
+
+
+class ReadinessSummary(BaseModel):
+    score: int
+    band: Literal["Not ready", "Needs clarification", "Ready to plan"]
+    confirmed_count: int
+    total_count: int
+    confirmed_weight: int
+    total_weight: int
+    label: str
 
 
 class ProjectRisk(BaseModel):
@@ -324,6 +353,7 @@ class AnalysisResult(BaseModel):
     client_questions: list[ClientQuestion]
     project_risks: list[ProjectRisk]
     external_references: list[ExternalReference] = Field(default_factory=list)
+    readiness: ReadinessSummary | None = None
     metadata: AnalysisMetadata
 
 
@@ -377,7 +407,7 @@ WorkflowCategoryId = Literal[
     "decision",
 ]
 WorkflowNodeType = Literal["start", "process", "decision", "end"]
-WorkflowNodeStatus = Literal["confirmed", "unclear", "missing", "pending", "custom"]
+WorkflowNodeStatus = Literal["confirmed", "unclear", "missing", "pending", "assumed", "custom"]
 WorkflowEdgeBranch = Literal["default", "yes", "no"]
 
 
@@ -473,3 +503,48 @@ class SlimWorkflowsOutput(BaseModel):
     """Compact schema for fast Gemini text-JSON workflow synthesis."""
 
     workflows: list[SlimWorkflowItem]
+
+
+class ReplyProposalItem(BaseModel):
+    item_id: str
+    category: Literal["unclear", "missing", "assumed"]
+    item_label: str
+    old_status: ItemStatus
+    new_status: ItemStatus
+    reply_quote: str = ""
+    quote_verified: bool = False
+    start_offset: int | None = None
+    end_offset: int | None = None
+    reason: str = ""
+    can_accept: bool = False
+
+
+class ApplyReplyRequest(BaseModel):
+    client_reply: str
+    original_request: str = ""
+    confirmed_requirements: list[dict[str, object]] = Field(default_factory=list)
+    unclear_statements: list[dict[str, object]] = Field(default_factory=list)
+    missing_information: list[dict[str, object]] = Field(default_factory=list)
+    pending_decisions: list[dict[str, object]] = Field(default_factory=list)
+    client_questions: list[dict[str, object]] = Field(default_factory=list)
+    use_fallback: bool = False
+
+
+class SlimReplyProposal(BaseModel):
+    item_id: str
+    proposed_status: ItemStatus
+    reply_quote: str
+    reason: str
+
+
+class SlimReplyEvaluationOutput(BaseModel):
+    proposals: list[SlimReplyProposal]
+
+
+class ApplyReplyResponse(BaseModel):
+    engine: Literal["gemini", "fallback"]
+    model: str
+    proposals: list[ReplyProposalItem]
+    before_readiness: ReadinessSummary
+    projected_after_readiness: ReadinessSummary
+    fallback_reason: str = ""

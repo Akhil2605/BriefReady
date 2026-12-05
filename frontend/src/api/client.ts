@@ -1,6 +1,8 @@
 import type {
   AnalysisResult,
+  ApplyReplyResponse,
   BriefSectionKey,
+  ClientQuestion,
   HealthStatus,
   ProjectBrief,
   RegenerateSectionResponse,
@@ -393,4 +395,68 @@ export async function generateWorkflows(
     );
   }
   return data as unknown as WorkflowGenerationResponse;
+}
+
+export async function applyClientReply(
+  clientReply: string,
+  analysis: AnalysisResult,
+  currentQuestions: ClientQuestion[],
+  options: { useFallback?: boolean; signal?: AbortSignal } = {}
+): Promise<ApplyReplyResponse> {
+  let res: Response;
+  try {
+    res = await fetch("/api/apply-reply", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        client_reply: clientReply,
+        original_request: analysis.original_request,
+        confirmed_requirements: analysis.confirmed_requirements,
+        unclear_statements: analysis.unclear_statements,
+        missing_information: analysis.missing_information,
+        pending_decisions: analysis.pending_decisions,
+        client_questions: currentQuestions,
+        use_fallback: Boolean(options.useFallback),
+      }),
+      signal: options.signal,
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") {
+      throw err;
+    }
+    throw new ApiClientError(
+      "BACKEND_UNREACHABLE",
+      "Network error while evaluating client reply. Check connection and retry.",
+      0,
+      true,
+      true
+    );
+  }
+
+  const data = await parseJsonSafe(res);
+  if (!res.ok) {
+    const code = typeof data?.error === "string" ? data.error : "APPLY_REPLY_FAILED";
+    const msg =
+      typeof data?.message === "string"
+        ? data.message
+        : "Unable to evaluate client reply right now.";
+    throw new ApiClientError(
+      code,
+      msg,
+      res.status,
+      Boolean(data?.fallback_available ?? true),
+      Boolean(data?.retryable ?? true)
+    );
+  }
+
+  if (!data || !Array.isArray(data.proposals)) {
+    throw new ApiClientError(
+      "MALFORMED_RESPONSE",
+      "Server returned an incomplete reply evaluation payload.",
+      res.status,
+      true,
+      true
+    );
+  }
+  return data as unknown as ApplyReplyResponse;
 }

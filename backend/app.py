@@ -12,21 +12,26 @@ from flask_cors import CORS
 from pydantic import ValidationError
 
 from backend.config import MAX_REQUEST_CHARS, MIN_REQUEST_CHARS, AppConfig, load_config
-from backend.fallback_engine import run_fallback_analysis
+from backend.fallback_engine import run_fallback_analysis, run_fallback_reply_evaluation
 from backend.gemini_service import GeminiAnalyzerService, GeminiServiceError
 from backend.schemas import (
     BRIEF_SECTION_KEYS,
     AnalyzeRequest,
+    ApplyReplyRequest,
+    ApplyReplyResponse,
+    ClientQuestion,
     ConfirmedRequirement,
     DeliverableItem,
+    MissingInformation,
     PendingDecision,
     ProjectBrief,
     RegeneratedSectionOutput,
     RegenerateSectionRequest,
+    UnclearStatement,
     WorkflowGenerationRequest,
     WorkflowGenerationResponse,
 )
-from backend.validator import _sanitize_brief
+from backend.validator import _sanitize_brief, verify_reply_proposals
 from backend.workflow_engine import build_fallback_workflows, detect_supported_categories
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -357,6 +362,91 @@ def create_app(
                 ),
                 500,
             )
+
+    @app.post("/api/apply-reply")
+    def apply_reply_endpoint() -> tuple[Any, int]:
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return jsonify({"error": "INVALID_JSON", "message": "Request body must be valid JSON."}), 400
+        try:
+            parsed_req = ApplyReplyRequest.model_validate(payload)
+        except ValidationError:
+            return jsonify({"error": "VALIDATION_ERROR", "message": "Invalid reply payload."}), 400
+
+        reply_text = parsed_req.client_reply.strip()
+        if not reply_text:
+            return jsonify({"error": "EMPTY_REPLY", "message": "Paste a client reply before applying."}), 400
+        if len(reply_text) > MAX_REQUEST_CHARS:
+            return jsonify({"error": "INPUT_TOO_LONG", "message": f"Client reply exceeds {MAX_REQUEST_CHARS:,} characters."}), 400
+
+        # Never log or persist client_reply text.
+        logger.info("Apply reply request (%d chars, use_fallback=%s)", len(reply_text), parsed_req.use_fallback)
+
+        confirmed_objs = [ConfirmedRequirement.model_validate(x) for x in parsed_req.confirmed_requirements]
+        unclear_objs = [UnclearStatement.model_validate(x) for x in parsed_req.unclear_statements]
+        missing_objs = [MissingInformation.model_validate(x) for x in parsed_req.missing_information]
+        pending_objs = [PendingDecision.model_validate(x) for x in parsed_req.pending_decisions]
+        question_objs = [ClientQuestion.model_validate(x) for x in parsed_req.client_questions]
+
+        engine = "gemini"
+        model_name = cfg.gemini_model
+        fallback_reason = ""
+
+        if parsed_req.use_fallback or not cfg.ai_configured:
+            engine = "fallback"
+            model_name = "offline-fallback"
+            raw_proposals, fallback_reason = run_fallback_reply_evaluation(parsed_req)
+            if not cfg.ai_configured:
+                fallback_reason = "Rule-based deterministic fallback used (AI service is not configured)."
+        else:
+            try:
+                raw_proposals = service.evaluate_client_reply(parsed_req)
+            except GeminiServiceError as exc:
+                logger.warning("Gemini reply evaluation failed (%s)", exc.code)
+                return (
+                    jsonify(
+                        {
+                            "error": exc.code,
+                            "message": exc.message,
+                            "fallback_available": True,
+                            "retryable": exc.retryable,
+                        }
+                    ),
+                    exc.status_code,
+                )
+            except Exception as exc:
+                logger.exception("Unexpected error evaluating client reply: %s", type(exc).__name__)
+                return (
+                    jsonify(
+                        {
+                            "error": "APPLY_REPLY_FAILED",
+                            "message": "Unable to evaluate client reply right now. Retry or run offline fallback analysis.",
+                            "fallback_available": True,
+                            "retryable": True,
+                        }
+                    ),
+                    500,
+                )
+
+        verified, before_score, after_score = verify_reply_proposals(
+            raw_proposals,
+            reply_text,
+            confirmed_objs,
+            unclear_objs,
+            missing_objs,
+            pending_objs,
+            question_objs,
+        )
+
+        resp = ApplyReplyResponse(
+            engine=engine,  # type: ignore[arg-type]
+            model=model_name,
+            proposals=verified,
+            before_readiness=before_score,
+            projected_after_readiness=after_score,
+            fallback_reason=fallback_reason,
+        )
+        return jsonify(resp.model_dump()), 200
 
     @app.get("/", defaults={"path": ""})
     @app.get("/<path:path>")

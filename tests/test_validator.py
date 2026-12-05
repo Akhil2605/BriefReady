@@ -185,3 +185,74 @@ def test_downgrades_unstated_industry_vertical_on_generic_ecommerce():
     assert len(res.confirmed_requirements) == 1
     assert "clothing" not in res.confirmed_requirements[0].requirement.lower()
     assert any("industry" in note.lower() for note in res.metadata.validation_notes)
+
+
+def test_evidence_offsets_whitespace_unicode_and_downgrade():
+    orig = "Build   a web   portal for हिंदी\nusers quickly."
+    extraction = GeminiExtractionOutput(
+        project_type="Web Portal",
+        confirmed_requirements=[
+            ConfirmedRequirement(
+                id="req-ws",
+                requirement="Build a web portal for हिंदी users.",
+                evidence_quote="a web portal for हिंदी users",
+                explanation="Multi-space and newline normalized quote.",
+            ),
+            ConfirmedRequirement(
+                id="req-bad",
+                requirement="Support native iOS offline sync.",
+                evidence_quote="offline iOS native app",
+                explanation="Quote not present in request.",
+            ),
+        ],
+        unclear_statements=[
+            UnclearStatement(
+                id="unc-1",
+                phrase="quickly",
+                why_ambiguous="No timeline.",
+                clarification_required="Provide a launch date.",
+            )
+        ],
+        missing_information=[],
+        pending_decisions=[],
+        project_brief=_sample_brief(),
+        deliverables=[],
+        client_questions=[],
+        project_risks=[],
+    )
+    res = validate_and_build_result(
+        extraction, orig, engine="gemini", model="gemini-3.5-flash-lite"
+    )
+
+    assert len(res.confirmed_requirements) == 1
+    c = res.confirmed_requirements[0]
+    assert c.evidence_verified is True
+    assert c.status == "confirmed"
+    assert c.start_offset is not None and c.end_offset is not None
+    assert orig[c.start_offset : c.end_offset] == c.evidence_quote
+
+    # Missing quote downgraded to Assumed with evidence_verified=False and quote untouched
+    downgraded = [d for d in res.pending_decisions if d.evidence_quote == "offline iOS native app"]
+    assert len(downgraded) == 1
+    assert downgraded[0].status == "assumed"
+    assert downgraded[0].evidence_verified is False
+    assert downgraded[0].start_offset is None and downgraded[0].end_offset is None
+    assert downgraded[0].evidence_quote == "offline iOS native app"
+
+    # Unclear phrase offset verified cleanly
+    assert len(res.unclear_statements) == 1
+    u = res.unclear_statements[0]
+    assert u.evidence_verified is True
+    assert u.start_offset is not None and u.end_offset is not None
+    assert orig[u.start_offset : u.end_offset] == "quickly"
+
+
+def test_find_evidence_span_overlapping_and_altered_quote():
+    orig = "Build a secure customer portal with login."
+    s1 = find_evidence_span(orig, "customer portal with login")
+    s2 = find_evidence_span(orig, "portal with")
+    altered = find_evidence_span(orig, "customer dashboard with login")
+    assert s1 is not None and s2 is not None
+    # s2 overlaps cleanly inside s1
+    assert s1[1] <= s2[1] < s2[2] <= s1[2]
+    assert altered is None

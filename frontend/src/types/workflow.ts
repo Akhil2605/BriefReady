@@ -12,6 +12,7 @@ export type WorkflowNodeStatus =
   | "unclear"
   | "missing"
   | "pending"
+  | "assumed"
   | "custom";
 
 export type WorkflowEdgeBranch = "default" | "yes" | "no";

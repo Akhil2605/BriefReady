@@ -11,17 +11,23 @@ import re
 
 from backend.schemas import (
     AnalysisResult,
+    ApplyReplyRequest,
     ClientQuestion,
     ConfirmedRequirement,
     DeliverableItem,
     GeminiExtractionOutput,
+    ItemStatus,
     MissingInformation,
     PendingDecision,
     ProjectBrief,
     ProjectRisk,
     UnclearStatement,
 )
-from backend.validator import validate_and_build_result
+from backend.validator import (
+    _meaningful_tokens,
+    is_vague_reply_answer,
+    validate_and_build_result,
+)
 
 _AMBIGUOUS_PATTERNS: list[tuple[str, str, str]] = [
     (
@@ -608,3 +614,105 @@ def run_fallback_analysis(
         web_research_available=web_research_available,
         fallback_reason=fallback_reason,
     )
+
+
+_REPLY_TOPIC_HINTS: list[tuple[re.Pattern[str], re.Pattern[str]]] = [
+    (
+        re.compile(r"\b(timeline|deadline|launch|date|schedule|quick|quickly|fast)\b", re.I),
+        re.compile(r"\b(\d+\s*(?:days?|weeks?|months?|years?)|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)|q[1-4]|launch|soon|asap|later|tbd)\b", re.I),
+    ),
+    (
+        re.compile(r"\b(budget|cost|pricing|price)\b", re.I),
+        re.compile(r"(?:\$\s*\d|₹\s*\d|€\s*\d|\b\d[\d,]*\s*(?:usd|inr|eur|dollars|rupees|budget)|tbd|depends|flexible|not sure)\b", re.I),
+    ),
+    (
+        re.compile(r"\b(page|pages|screen|screens|module|modules|navigation|scope)\b", re.I),
+        re.compile(r"\b(home|about|contact|pricing|catalog|cart|checkout|dashboard|login|faq|pages?|modules?|portal|admin|reports?)\b", re.I),
+    ),
+    (
+        re.compile(r"\b(audience|users|customer|students|doctors|patients|persona)\b", re.I),
+        re.compile(r"\b(users?|customers?|b2b|b2c|shoppers?|students?|teachers?|doctors?|patients?|retail|clinics?|admin)\b", re.I),
+    ),
+    (
+        re.compile(r"\b(payment|gateway|upi|stripe|paypal|razorpay|checkout)\b", re.I),
+        re.compile(r"\b(upi|stripe|paypal|razorpay|card|cash|payment|cod)\b", re.I),
+    ),
+    (
+        re.compile(r"\b(tech|stack|host|hosting|database|platform|framework|modern|attractive|easy|design)\b", re.I),
+        re.compile(r"\b(react|python|sqlite|postgres|mysql|flask|django|aws|vercel|render|wordpress|shopify|wcag|tailwind|modern|nice|clean|minimal|dark|light|simple|reference|example)\b", re.I),
+    ),
+]
+
+
+def run_fallback_reply_evaluation(
+    req: ApplyReplyRequest,
+) -> tuple[list[tuple[str, ItemStatus, str, str]], str]:
+    """Deterministic fallback reply evaluator extracting verbatim reply quotes per open item."""
+    clauses = [
+        c.strip()
+        for c in re.split(r"(?<=[.!?])\s+|\n+|;\s*", req.client_reply)
+        if len(c.strip()) >= 2
+    ]
+    if not clauses and req.client_reply.strip():
+        clauses = [req.client_reply.strip()]
+
+    open_items: list[tuple[str, str, ItemStatus]] = []
+    for u in req.unclear_statements:
+        uid = str(u.get("id", "")).strip()
+        text = f"{u.get('phrase', '')} {u.get('clarification_required', '')}".strip()
+        if uid:
+            open_items.append((uid, text, "unclear"))
+    for m in req.missing_information:
+        mid = str(m.get("id", "")).strip()
+        text = f"{m.get('topic', '')} {m.get('why_needed', '')}".strip()
+        if mid:
+            open_items.append((mid, text, "missing"))
+    for d in req.pending_decisions:
+        did = str(d.get("id", "")).strip()
+        text = f"{d.get('decision', '')} {d.get('options_or_context', '')}".strip()
+        if did:
+            open_items.append((did, text, "assumed"))
+
+    proposals: list[tuple[str, ItemStatus, str, str]] = []
+    for item_id, item_text, current_status in open_items:
+        item_tokens = _meaningful_tokens(item_text)
+        best_clause = ""
+        best_score = 0
+
+        for clause in clauses:
+            score = 0
+            c_tokens = _meaningful_tokens(clause)
+            score += len(item_tokens & c_tokens) * 3
+            for item_re, reply_re in _REPLY_TOPIC_HINTS:
+                if item_re.search(item_text) and reply_re.search(clause):
+                    score += 2
+            if score > best_score:
+                best_score = score
+                best_clause = clause
+
+        if best_score < 2 or not best_clause:
+            proposals.append(
+                (item_id, current_status, "", "No matching clarification found in client reply.")
+            )
+            continue
+
+        if is_vague_reply_answer(best_clause):
+            proposals.append(
+                (
+                    item_id,
+                    "unclear",
+                    best_clause,
+                    "Matched reply segment remains vague or non-committal without concrete metrics.",
+                )
+            )
+        else:
+            proposals.append(
+                (
+                    item_id,
+                    "confirmed",
+                    best_clause,
+                    "Concrete clarification extracted from client reply (offline fallback engine).",
+                )
+            )
+
+    return proposals, "Evaluated client reply using rule-based deterministic fallback engine."

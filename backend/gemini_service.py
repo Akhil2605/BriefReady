@@ -43,6 +43,8 @@ from backend.schemas import (
     SlimPendingDecision,
     SlimProjectRisk,
     SlimUnclearStatement,
+    ApplyReplyRequest,
+    SlimReplyEvaluationOutput,
     SlimWorkflowsOutput,
     UnclearStatement,
     WorkflowCategoryId,
@@ -92,6 +94,15 @@ Rules:
    - "missing": absent project detail identified in missing_information.
    - "pending": client/delivery choice from pending_decisions or downstream deliverable step.
 6. Edge source and target MUST match valid node IDs in that workflow. Keep titles (<= 40 chars) and descriptions (1 concise sentence) crisp."""
+
+_REPLY_INSTRUCTION = """You are BriefReady evaluating a CLIENT REPLY against open requirement items.
+Rules:
+1. Evaluate each listed open item (unclear, missing, or assumed) against CLIENT REPLY ONLY.
+2. Copy `reply_quote` as an EXACT verbatim substring from CLIENT REPLY supporting your assessment, or "" if CLIENT REPLY does not address that item.
+3. NEVER invent quotes or copy from original_request.
+4. Set `proposed_status="confirmed"` ONLY if CLIENT REPLY gives a clear, concrete, measurable answer.
+5. If CLIENT REPLY answers with vague adjectives or deferral ("modern", "fast", "soon", "maybe", "TBD"), set `proposed_status="unclear"`.
+6. If CLIENT REPLY does not mention the item, keep its current status and set `reply_quote=""`."""
 
 _RESEARCH_TRIGGER_RE = re.compile(
     r"\b(hipaa|fhir|hl7|gdpr|pci|pci-dss|soc\s*2|wcag|upi|razorpay|stripe|paypal|oauth|oidc|saml|sso|ehr|emr|api|compliance|regulatory|payment\s+gateway)\b",
@@ -845,3 +856,84 @@ class GeminiAnalyzerService:
             generated_at=datetime.now(timezone.utc).isoformat(),
             validation_notes=notes,
         )
+
+    def evaluate_client_reply(
+        self, req: ApplyReplyRequest
+    ) -> list[tuple[str, Any, str, str]]:
+        """Single Gemini call classifying open items against a client's reply text."""
+        open_items: list[dict[str, str]] = []
+        for u in req.unclear_statements:
+            uid = str(u.get("id", "")).strip()
+            if uid:
+                open_items.append(
+                    {
+                        "item_id": uid,
+                        "current_status": "unclear",
+                        "label": f"{u.get('phrase', '')}: {u.get('clarification_required', '')}",
+                    }
+                )
+        for m in req.missing_information:
+            mid = str(m.get("id", "")).strip()
+            if mid:
+                open_items.append(
+                    {
+                        "item_id": mid,
+                        "current_status": "missing",
+                        "label": f"{m.get('topic', '')}: {m.get('why_needed', '')}",
+                    }
+                )
+        for d in req.pending_decisions:
+            did = str(d.get("id", "")).strip()
+            if did:
+                open_items.append(
+                    {
+                        "item_id": did,
+                        "current_status": "assumed",
+                        "label": f"{d.get('decision', '')}: {d.get('options_or_context', '')}",
+                    }
+                )
+
+        if not open_items:
+            return []
+
+        client = self._get_client()
+        schema_dict = _inline_json_schema(SlimReplyEvaluationOutput.model_json_schema())
+        prompt = (
+            "Match each open item against the CLIENT REPLY below.\n\n"
+            f"OPEN ITEMS JSON:\n{json.dumps(open_items, ensure_ascii=False)}\n\n"
+            f"CLIENT REPLY:\n{req.client_reply}"
+        )
+
+        try:
+            interaction = client.interactions.create(
+                model=self.config.gemini_model,
+                input=prompt,
+                system_instruction=_REPLY_INSTRUCTION,
+                generation_config=_generation_config_for_model(
+                    self.config.gemini_model, self.config.thinking_level, max_tokens=2048
+                ),
+                response_format={
+                    "type": "text",
+                    "mime_type": "application/json",
+                    "schema": schema_dict,
+                },
+                store=False,
+            )
+        except Exception as exc:
+            raise _classify_api_error(exc) from exc
+
+        raw_text = getattr(interaction, "output_text", None) or ""
+        try:
+            parsed = SlimReplyEvaluationOutput.model_validate_json(_strip_json_fences(raw_text))
+        except Exception as exc:
+            raise GeminiServiceError(
+                "INVALID_MODEL_JSON",
+                "Reply analysis returned malformed JSON. Please retry or use fallback reply check.",
+                status_code=502,
+                retryable=True,
+            ) from exc
+
+        return [
+            (p.item_id, p.proposed_status, p.reply_quote, p.reason)
+            for p in parsed.proposals
+        ]

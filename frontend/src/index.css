@@ -448,6 +448,12 @@
   white-space: nowrap;
 }
 
+.br-status-tag {
+  white-space: normal;
+  max-inline-size: 100%;
+  overflow-wrap: anywhere;
+}
+
 .br-tag-confirmed {
   background-color: var(--color-confirmed-bg);
   color: var(--color-confirmed-ink);
@@ -483,14 +489,49 @@
   background-color: var(--lavender);
   color: var(--primary-indigo);
   border-block-end: 2px solid var(--electric-indigo);
-  padding-inline: 2px;
-  border-radius: 2px;
+  border-radius: 3px;
+  padding: 0 2px;
+}
+
+.br-quote-mark-linked {
+  background-color: transparent;
+  color: inherit;
+  border-block-end: 2px dotted var(--soft-violet);
 }
 
 .br-quote-mark-active {
   background-color: var(--royal-indigo);
   color: var(--pure-white);
   border-block-end-color: var(--primary-indigo);
+}
+
+.br-evidence-inline-btn {
+  display: inline;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  font: inherit;
+  line-height: inherit;
+  color: inherit;
+  background: transparent;
+  text-align: inherit;
+  cursor: pointer;
+}
+
+.br-evidence-inline-btn:focus-visible {
+  outline: 2px solid var(--electric-indigo);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+
+.br-finding-item {
+  scroll-margin-top: calc(var(--banner-height) + var(--space-4));
+}
+
+.br-finding-item-focused {
+  background-color: var(--lavender);
+  border-radius: var(--radius-md);
+  padding-inline: var(--space-3);
 }
 
 /* GPU-composited progress bar (animates transform, never width) */

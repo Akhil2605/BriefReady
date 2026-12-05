@@ -1,6 +1,7 @@
 import { Handle, Position, type NodeProps, type Node } from "@xyflow/react";
-import { AlertCircle, CheckCircle2, HelpCircle, Pencil, Play, Flag } from "lucide-react";
+import { Play, Flag } from "lucide-react";
 import type { WorkflowNodeItem, WorkflowNodeStatus } from "../types/workflow";
+import { StatusIcon, getStatusLabel } from "./StatusBadge";
 
 export type FlowNodeData = WorkflowNodeItem & Record<string, unknown>;
 export type BriefFlowNode = Node<FlowNodeData>;
@@ -13,46 +14,39 @@ const STATUS_STYLE: Record<
     bg: "var(--color-confirmed-bg)",
     ink: "var(--color-confirmed-ink)",
     border: "var(--color-confirmed-border)",
-    label: "Confirmed",
+    label: getStatusLabel("confirmed"),
   },
   unclear: {
     bg: "var(--color-unclear-bg)",
     ink: "var(--color-unclear-ink)",
     border: "var(--color-unclear-border)",
-    label: "Unclear",
+    label: getStatusLabel("unclear"),
   },
   missing: {
     bg: "var(--color-missing-bg)",
     ink: "var(--color-missing-ink)",
     border: "var(--color-missing-border)",
-    label: "Missing",
+    label: getStatusLabel("missing"),
   },
   pending: {
     bg: "var(--color-pending-bg)",
     ink: "var(--color-pending-ink)",
     border: "var(--color-pending-border)",
-    label: "Pending",
+    label: getStatusLabel("pending"),
+  },
+  assumed: {
+    bg: "var(--color-pending-bg)",
+    ink: "var(--color-pending-ink)",
+    border: "var(--color-pending-border)",
+    label: getStatusLabel("assumed"),
   },
   custom: {
     bg: "var(--lavender)",
     ink: "var(--primary-indigo)",
     border: "var(--electric-indigo)",
-    label: "Edited",
+    label: getStatusLabel("custom"),
   },
 };
-
-function StatusIcon({ status }: { status: WorkflowNodeStatus }) {
-  if (status === "confirmed") {
-    return <CheckCircle2 size={12} strokeWidth={1.75} aria-hidden="true" />;
-  }
-  if (status === "unclear" || status === "pending") {
-    return <HelpCircle size={12} strokeWidth={1.75} aria-hidden="true" />;
-  }
-  if (status === "custom") {
-    return <Pencil size={12} strokeWidth={1.75} aria-hidden="true" />;
-  }
-  return <AlertCircle size={12} strokeWidth={1.75} aria-hidden="true" />;
-}
 
 export function TerminalFlowNode({ data, selected }: NodeProps<BriefFlowNode>) {
   const isStart = data.type === "start";
