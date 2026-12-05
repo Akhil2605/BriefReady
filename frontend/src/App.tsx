@@ -15,10 +15,12 @@ import { DeliverablesChecklist } from "./components/DeliverablesChecklist";
 import { EvidenceViewer } from "./components/EvidenceViewer";
 import { Footer } from "./components/Footer";
 import { Header } from "./components/Header";
+import { HowBriefReadyWorks } from "./components/HowBriefReadyWorks";
 import { LandingIntro } from "./components/LandingIntro";
 import { ProjectBriefEditor } from "./components/ProjectBriefEditor";
 import { ReadinessScoreBar } from "./components/ReadinessScoreBar";
 import { RequestAnalyzer, SAMPLE_CLIENT_REQUEST } from "./components/RequestAnalyzer";
+import { TechnicalArchitectureSection } from "./components/TechnicalArchitectureSection";
 import { ToastRegion, type ToastItem } from "./components/ToastRegion";
 
 const WorkflowPanel = lazy(() =>
@@ -41,12 +43,15 @@ import type {
   WorkflowDefinition,
   WorkflowNodeStatus,
 } from "./types/workflow";
+import { exportBriefDocx, exportBriefPdf } from "./utils/briefExport";
 import { formatCompleteBrief } from "./utils/formatters";
 import {
   computeReadinessScore,
   propagateStatusToWorkflowBundle,
   rankAndDeduplicateQuestions,
 } from "./utils/readiness";
+import { scrollToElementAndFocus } from "./utils/scrollNavigation";
+import { deriveWorkflowStageStates, type WorkflowStageId } from "./utils/workflowStages";
 import {
   buildWorkflowCacheKey,
   clearCachedWorkflowBundle,
@@ -59,7 +64,14 @@ import {
   saveWorkspaceSnapshot,
 } from "./utils/workflowLayout";
 
-type WorkspaceTab = "all" | "findings" | "workflow" | "brief" | "deliverables" | "questions";
+type WorkspaceTab =
+  | "all"
+  | "journey"
+  | "findings"
+  | "brief"
+  | "deliverables"
+  | "questions"
+  | "workflow";
 
 export function App() {
   const [requestText, setRequestText] = useState("");
@@ -96,6 +108,7 @@ export function App() {
   const [replyErrorFallbackAvailable, setReplyErrorFallbackAvailable] = useState(false);
   const [replyEvaluation, setReplyEvaluation] = useState<ApplyReplyResponse | null>(null);
   const [acceptedReplyIds, setAcceptedReplyIds] = useState<Set<string>>(new Set());
+  const [handoffCompleted, setHandoffCompleted] = useState(false);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const resultsRef = useRef<HTMLDivElement>(null);
@@ -173,6 +186,7 @@ export function App() {
       setReplyErrorFallbackAvailable(false);
       setReplyEvaluation(null);
       setAcceptedReplyIds(new Set());
+      setHandoffCompleted(false);
       const cachedWf = loadCachedWorkflowBundle(result);
       setWorkflowBundle(cachedWf);
       if (cachedWf?.workflows[0]) {
@@ -210,6 +224,21 @@ export function App() {
     if (!analysis || !brief) return;
     const text = formatCompleteBrief(analysis, brief, deliverables, questions);
     void handleCopyText("complete brief", text);
+    setHandoffCompleted(true);
+  };
+
+  const handleDownloadBriefPdf = () => {
+    if (!analysis || !brief) return;
+    exportBriefPdf(analysis, brief, deliverables, questions);
+    setHandoffCompleted(true);
+    pushToast("Downloaded project brief PDF");
+  };
+
+  const handleDownloadBriefDocx = () => {
+    if (!analysis || !brief) return;
+    exportBriefDocx(analysis, brief, deliverables, questions);
+    setHandoffCompleted(true);
+    pushToast("Downloaded Word (.docx) specification");
   };
 
   const handleUpdateBriefField = (key: BriefSectionKey, value: string) => {
@@ -282,6 +311,7 @@ export function App() {
     setReplyErrorFallbackAvailable(false);
     setReplyEvaluation(null);
     setAcceptedReplyIds(new Set());
+    setHandoffCompleted(false);
     setActiveQuote(null);
     setActiveEvidenceItemId(null);
     setAnalysisError(null);
@@ -496,6 +526,82 @@ export function App() {
     );
   }, [analysis, questions]);
 
+  const journeyState = useMemo(
+    () =>
+      deriveWorkflowStageStates({
+        requestText,
+        isAnalyzing,
+        analysis,
+        brief,
+        deliverables,
+        questions,
+        replyText,
+        replyEvaluation,
+        acceptedReplyCount: acceptedReplyIds.size,
+        readiness: currentReadiness,
+        handoffCompleted,
+      }),
+    [
+      acceptedReplyIds.size,
+      analysis,
+      brief,
+      currentReadiness,
+      deliverables,
+      handoffCompleted,
+      isAnalyzing,
+      questions,
+      replyEvaluation,
+      replyText,
+      requestText,
+    ]
+  );
+
+  const handleNavigateStage = useCallback(
+    (stageId: WorkflowStageId) => {
+      if (!analysis) {
+        void scrollToElementAndFocus("analyzer", "textarea");
+        return;
+      }
+      if (stageId === "submit") {
+        void scrollToElementAndFocus("analyzer", "textarea");
+        return;
+      }
+      if (stageId === "understand" || stageId === "review") {
+        setActiveTab("findings");
+        requestAnimationFrame(() =>
+          requestAnimationFrame(() => void scrollToElementAndFocus("findings-panel"))
+        );
+        return;
+      }
+      if (stageId === "clarify") {
+        setActiveTab("questions");
+        requestAnimationFrame(() =>
+          requestAnimationFrame(() => void scrollToElementAndFocus("questions-panel"))
+        );
+        return;
+      }
+      if (stageId === "refine") {
+        setActiveTab("questions");
+        requestAnimationFrame(() =>
+          requestAnimationFrame(() => void scrollToElementAndFocus("reply-panel", "textarea"))
+        );
+        return;
+      }
+      if (stageId === "brief") {
+        setActiveTab("brief");
+        requestAnimationFrame(() =>
+          requestAnimationFrame(() => void scrollToElementAndFocus("brief-panel"))
+        );
+        return;
+      }
+      setActiveTab("journey");
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() => void scrollToElementAndFocus("wf-stage-7-title"))
+      );
+    },
+    [analysis]
+  );
+
   const handleApplyReply = useCallback(
     async (useFallback = false) => {
       if (!analysis || isApplyingReply || !replyText.trim()) return;
@@ -706,6 +812,21 @@ export function App() {
           />
         </div>
 
+        {!analysis && (
+          <div className="br-container pb-8">
+            <HowBriefReadyWorks
+              journey={journeyState}
+              analysis={null}
+              hasAnalysis={false}
+              onNavigateStage={handleNavigateStage}
+              onLoadSampleRequest={handleTrySample}
+              onDownloadBriefPdf={handleDownloadBriefPdf}
+              onDownloadBriefDocx={handleDownloadBriefDocx}
+              onCopyHandoff={handleCopyCompleteBrief}
+            />
+          </div>
+        )}
+
         {isAnalyzing && partialFindings && (
           <div className="br-container pb-8" aria-live="polite">
             <div className="br-panel p-5 space-y-4">
@@ -890,6 +1011,7 @@ export function App() {
                 {(
                   [
                     { id: "all", label: "All sections" },
+                    { id: "journey", label: "How BriefReady Works" },
                     {
                       id: "findings",
                       label: `Findings (${
@@ -898,10 +1020,10 @@ export function App() {
                         analysis.missing_information.length
                       })`,
                     },
-                    { id: "workflow", label: "Workflows" },
                     { id: "brief", label: "Project brief (13 fields)" },
                     { id: "deliverables", label: `Deliverables (${deliverables.length})` },
                     { id: "questions", label: `Client questions (${questions.length})` },
+                    { id: "workflow", label: "Project Flow Diagrams" },
                   ] as Array<{ id: WorkspaceTab; label: string }>
                 ).map((tab) => {
                   const selected = activeTab === tab.id;
@@ -926,8 +1048,21 @@ export function App() {
             {/* Deterministic Specification Readiness Score */}
             {currentReadiness && <ReadinessScoreBar readiness={currentReadiness} />}
 
-            {/* Persistent Evidence + Active Sections (Full width for interactive Workflow canvas) */}
-            {activeTab === "workflow" ? (
+            {/* Persistent Evidence + Active Sections */}
+            {activeTab === "journey" ? (
+              <div className="space-y-6">
+                <HowBriefReadyWorks
+                  journey={journeyState}
+                  analysis={analysis}
+                  hasAnalysis
+                  onNavigateStage={handleNavigateStage}
+                  onDownloadBriefPdf={handleDownloadBriefPdf}
+                  onDownloadBriefDocx={handleDownloadBriefDocx}
+                  onCopyHandoff={handleCopyCompleteBrief}
+                  onOpenScopeDiagrams={() => setActiveTab("workflow")}
+                />
+              </div>
+            ) : activeTab === "workflow" ? (
               <div className="space-y-6">
                 <Suspense
                   fallback={
@@ -1001,37 +1136,43 @@ export function App() {
 
                 <div className="space-y-6 min-w-0">
                   {(activeTab === "all" || activeTab === "findings") && (
-                    <AnalysisResults
-                      analysis={analysis}
-                      activeItemId={activeEvidenceItemId}
-                      activeQuote={activeQuote}
-                      focusTriggerKey={findingFocusKey}
-                      onSelectEvidenceItem={handleSelectEvidenceItem}
-                      onCopySection={handleCopyText}
-                    />
+                    <div id="findings-panel">
+                      <AnalysisResults
+                        analysis={analysis}
+                        activeItemId={activeEvidenceItemId}
+                        activeQuote={activeQuote}
+                        focusTriggerKey={findingFocusKey}
+                        onSelectEvidenceItem={handleSelectEvidenceItem}
+                        onCopySection={handleCopyText}
+                      />
+                    </div>
                   )}
 
                   {(activeTab === "all" || activeTab === "brief") && (
-                    <ProjectBriefEditor
-                      brief={brief}
-                      regeneratingKey={regeneratingKey}
-                      onUpdateField={handleUpdateBriefField}
-                      onRegenerateSection={handleRegenerateSection}
-                      onCopySection={handleCopyText}
-                      onCopyCompleteBrief={handleCopyCompleteBrief}
-                    />
+                    <div id="brief-panel">
+                      <ProjectBriefEditor
+                        brief={brief}
+                        regeneratingKey={regeneratingKey}
+                        onUpdateField={handleUpdateBriefField}
+                        onRegenerateSection={handleRegenerateSection}
+                        onCopySection={handleCopyText}
+                        onCopyCompleteBrief={handleCopyCompleteBrief}
+                      />
+                    </div>
                   )}
 
                   {(activeTab === "all" || activeTab === "deliverables") && (
-                    <DeliverablesChecklist
-                      deliverables={deliverables}
-                      onChange={setDeliverables}
-                      onCopySection={handleCopyText}
-                    />
+                    <div id="deliverables-panel">
+                      <DeliverablesChecklist
+                        deliverables={deliverables}
+                        onChange={setDeliverables}
+                        onCopySection={handleCopyText}
+                      />
+                    </div>
                   )}
 
                   {(activeTab === "all" || activeTab === "questions") && (
-                    <>
+                    <div id="questions-panel" className="space-y-6">
                       <ClarificationQuestions
                         questions={questions}
                         onChange={(next) => setQuestions(rankAndDeduplicateQuestions(next))}
@@ -1039,25 +1180,27 @@ export function App() {
                       />
 
                       {currentReadiness && (
-                        <ClientReplyPanel
-                          replyText={replyText}
-                          onChangeReplyText={setReplyText}
-                          isApplying={isApplyingReply}
-                          errorMessage={replyError}
-                          errorFallbackAvailable={replyErrorFallbackAvailable}
-                          evaluation={replyEvaluation}
-                          acceptedIds={acceptedReplyIds}
-                          currentReadiness={currentReadiness}
-                          onApplyReply={(useFallback) => void handleApplyReply(useFallback)}
-                          onAcceptProposal={(prop) => acceptReplyProposals([prop])}
-                          onAcceptAllVerified={() => {
-                            if (replyEvaluation) {
-                              acceptReplyProposals(replyEvaluation.proposals);
-                            }
-                          }}
-                        />
+                        <div id="reply-panel">
+                          <ClientReplyPanel
+                            replyText={replyText}
+                            onChangeReplyText={setReplyText}
+                            isApplying={isApplyingReply}
+                            errorMessage={replyError}
+                            errorFallbackAvailable={replyErrorFallbackAvailable}
+                            evaluation={replyEvaluation}
+                            acceptedIds={acceptedReplyIds}
+                            currentReadiness={currentReadiness}
+                            onApplyReply={(useFallback) => void handleApplyReply(useFallback)}
+                            onAcceptProposal={(prop) => acceptReplyProposals([prop])}
+                            onAcceptAllVerified={() => {
+                              if (replyEvaluation) {
+                                acceptReplyProposals(replyEvaluation.proposals);
+                              }
+                            }}
+                          />
+                        </div>
                       )}
-                    </>
+                    </div>
                   )}
 
                   <div className="flex justify-end">
@@ -1073,8 +1216,25 @@ export function App() {
                 </div>
               </div>
             )}
+
+            {activeTab === "all" && (
+              <div className="pt-2">
+                <HowBriefReadyWorks
+                  journey={journeyState}
+                  analysis={analysis}
+                  hasAnalysis
+                  onNavigateStage={handleNavigateStage}
+                  onDownloadBriefPdf={handleDownloadBriefPdf}
+                  onDownloadBriefDocx={handleDownloadBriefDocx}
+                  onCopyHandoff={handleCopyCompleteBrief}
+                  onOpenScopeDiagrams={() => setActiveTab("workflow")}
+                />
+              </div>
+            )}
           </div>
         )}
+
+        <TechnicalArchitectureSection />
       </main>
 
       <ConfirmDialog

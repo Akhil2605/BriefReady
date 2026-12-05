@@ -478,6 +478,12 @@
   border-color: var(--color-pending-border);
 }
 
+.br-tag-inprogress {
+  background-color: var(--lavender);
+  color: var(--royal-indigo);
+  border-color: var(--electric-indigo);
+}
+
 .br-tag-neutral {
   background-color: var(--color-surface-raised);
   color: var(--color-ink-secondary);
@@ -879,4 +885,282 @@ dialog.br-dialog::backdrop {
   .br-progress-fill {
     background-color: Highlight;
   }
+}
+
+/* User-Friendly 7-Stage Vertical Workflow ("How BriefReady Works") */
+.br-journey-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.br-journey-strip-item {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.br-journey-chip {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border);
+  background-color: var(--pure-white);
+  color: var(--color-ink);
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+
+.br-journey-chip:hover {
+  border-color: var(--electric-indigo);
+  background-color: var(--lavender);
+}
+
+.br-journey-chip-done {
+  border-color: var(--color-confirmed-border);
+  background-color: var(--color-confirmed-bg);
+}
+
+.br-journey-chip-active {
+  border-color: var(--royal-indigo);
+  background-color: var(--lavender);
+}
+
+.br-journey-chip-title {
+  font-weight: 600;
+  color: var(--color-ink);
+}
+
+.br-journey-chip-state {
+  font-size: 0.7rem;
+  color: var(--color-ink-muted);
+}
+
+.br-journey-flow {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  max-inline-size: 860px;
+  margin-inline: auto;
+}
+
+.br-journey-stage {
+  container-type: inline-size;
+  inline-size: 100%;
+  border-radius: var(--radius-lg);
+  border: 1.5px solid var(--color-border);
+  background-color: var(--pure-white);
+  padding: var(--space-5);
+  box-shadow: var(--shadow-sm);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .br-journey-stage,
+  .br-stage3-card,
+  .br-journey-chip {
+    transition-property: transform, border-color, background-color;
+    transition-duration: var(--duration-fast);
+    transition-timing-function: var(--ease-out);
+  }
+
+  .br-journey-stage:hover {
+    border-color: var(--soft-violet);
+    transform: translateY(-2px);
+  }
+}
+
+.br-journey-stage-done {
+  border-color: var(--color-confirmed-border);
+}
+
+.br-journey-stage-active {
+  border-color: var(--electric-indigo);
+}
+
+.br-journey-stage-highlight {
+  border: 2px solid var(--primary-indigo);
+  background-color: var(--ice-white);
+  box-shadow: var(--shadow-node);
+}
+
+.br-journey-stage-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.br-stage-icon-box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 38px;
+  block-size: 38px;
+  flex-shrink: 0;
+  border-radius: var(--radius-md);
+  background-color: var(--lavender);
+  color: var(--primary-indigo);
+}
+
+.br-stage-icon-highlight {
+  background-color: var(--primary-indigo);
+  color: var(--pure-white);
+}
+
+.br-stage-step-label {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--royal-indigo);
+}
+
+.br-stage-bullets {
+  margin-block-start: var(--space-3);
+  padding-inline-start: var(--space-5);
+  display: grid;
+  gap: var(--space-1);
+  list-style-type: disc;
+  font-size: 0.875rem;
+  color: var(--color-ink-secondary);
+}
+
+.br-journey-stage-footer {
+  margin-block-start: var(--space-4);
+  padding-block-start: var(--space-3);
+  border-block-start: 1px solid var(--color-border);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.br-journey-connector {
+  display: flex;
+  justify-content: center;
+  padding-block: var(--space-1);
+}
+
+/* Stage 3 Container-Responsive Nested Status Cards */
+.br-stage3-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3);
+}
+
+@container (min-width: 560px) {
+  .br-stage3-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.br-stage3-card {
+  display: flex;
+  flex-direction: column;
+  text-align: start;
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-md);
+  border: 1px solid transparent;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .br-stage3-card:has(button:hover) {
+    transform: translateY(-2px);
+  }
+}
+
+.br-stage3-confirmed {
+  background-color: var(--color-confirmed-bg);
+  border-color: var(--color-confirmed-border);
+  color: var(--color-confirmed-ink);
+}
+
+.br-stage3-unclear {
+  background-color: var(--color-unclear-bg);
+  border-color: var(--color-unclear-border);
+  color: var(--color-unclear-ink);
+}
+
+.br-stage3-missing {
+  background-color: var(--color-missing-bg);
+  border-color: var(--color-missing-border);
+  color: var(--color-missing-ink);
+}
+
+.br-stage3-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: 0.8125rem;
+  font-weight: 700;
+}
+
+.br-stage3-count {
+  font-size: 0.875rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.br-stage3-sample {
+  margin-block-start: var(--space-2);
+  font-size: 0.75rem;
+  color: var(--color-ink);
+  overflow-wrap: break-word;
+}
+
+/* Stage 5 Visual Clarification Feedback Loop */
+.br-feedback-loop {
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-md);
+  background-color: var(--lavender);
+}
+
+.br-feedback-chain {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.br-loop-step {
+  display: inline-flex;
+  align-items: center;
+  padding: var(--space-1) var(--space-3);
+  border-radius: var(--radius-sm);
+  background-color: var(--pure-white);
+  color: var(--primary-indigo);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.br-loop-step-end {
+  background-color: var(--primary-indigo);
+  color: var(--pure-white);
+}
+
+.br-loop-arrow {
+  color: var(--royal-indigo);
+  flex-shrink: 0;
+}
+
+/* Stage 6 Highlighted Brief Sections Grid */
+.br-stage6-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3);
+}
+
+@container (min-width: 560px) {
+  .br-stage6-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.br-stage6-item {
+  padding-block: var(--space-2);
+  border-block-end: 1px solid var(--color-border);
+  min-width: 0;
 }
