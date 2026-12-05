@@ -43,9 +43,17 @@ from backend.schemas import (
     SlimPendingDecision,
     SlimProjectRisk,
     SlimUnclearStatement,
+    SlimWorkflowsOutput,
     UnclearStatement,
+    WorkflowCategoryId,
+    WorkflowGenerationRequest,
+    WorkflowGenerationResponse,
 )
 from backend.validator import validate_and_build_result, validate_partial_confirmed
+from backend.workflow_engine import (
+    detect_supported_categories,
+    hydrate_and_validate_workflows,
+)
 
 logger = logging.getLogger("briefready.gemini")
 
@@ -71,6 +79,19 @@ _REGENERATE_INSTRUCTION = """You are BriefReady regenerating ONE specific sectio
 Use ONLY facts present in the original client request and verified analysis context.
 Never invent industries, timelines, budgets, technologies, or features not stated by the client.
 Write "Not specified" when information is absent. Return concise ready-to-edit text."""
+
+_WORKFLOW_INSTRUCTION = """You are BriefReady generating structured visual workflow graphs from EXISTING requirement analysis data.
+Rules:
+1. Generate workflows ONLY for the requested supported category IDs. Do NOT emit unsupported categories.
+2. Stay 100% faithful to original_request and the provided confirmed/unclear/missing/pending items. NEVER invent industries, features, timelines, or technologies absent from the request.
+3. Each workflow must contain 4 to 7 concise nodes using types: "start", "process", "decision", "end".
+4. Every "decision" node MUST include distinct outgoing edges with branch="yes" (label starting "Yes") and branch="no" (label starting "No").
+5. Node status MUST accurately reflect evidence:
+   - "confirmed": directly stated in confirmed_requirements; copy exact substring from original_request into evidence_refs and matching ID into requirement_refs.
+   - "unclear": ambiguous requirement needing definition.
+   - "missing": absent project detail identified in missing_information.
+   - "pending": client/delivery choice from pending_decisions or downstream deliverable step.
+6. Edge source and target MUST match valid node IDs in that workflow. Keep titles (<= 40 chars) and descriptions (1 concise sentence) crisp."""
 
 _RESEARCH_TRIGGER_RE = re.compile(
     r"\b(hipaa|fhir|hl7|gdpr|pci|pci-dss|soc\s*2|wcag|upi|razorpay|stripe|paypal|oauth|oidc|saml|sso|ehr|emr|api|compliance|regulatory|payment\s+gateway)\b",
@@ -757,3 +778,70 @@ class GeminiAnalyzerService:
                 status_code=502,
                 retryable=True,
             ) from exc
+
+    def generate_workflows(self, req: WorkflowGenerationRequest) -> WorkflowGenerationResponse:
+        """Synthesize structured workflow graphs directly from existing analysis JSON."""
+        categories = detect_supported_categories(req)
+        supported_ids: set[WorkflowCategoryId] = {c.category for c in categories if c.supported}
+
+        client = self._get_client()
+        schema_dict = _inline_json_schema(SlimWorkflowsOutput.model_json_schema())
+        compact_context = {
+            "project_type": req.project_type,
+            "original_request": req.original_request,
+            "supported_categories": [
+                {"category": c.category, "label": c.label}
+                for c in categories
+                if c.supported
+            ],
+            "confirmed_requirements": req.confirmed_requirements[:8],
+            "unclear_statements": req.unclear_statements[:6],
+            "missing_information": req.missing_information[:6],
+            "pending_decisions": req.pending_decisions[:6],
+            "deliverables": req.deliverables[:6],
+            "technical_requirements": req.project_brief.get("technical_requirements", "Not specified"),
+        }
+        prompt = (
+            "Build grounded workflow JSON for ONLY the listed `supported_categories` using the "
+            "existing analysis data below.\n\n"
+            f"CONTEXT JSON:\n{json.dumps(compact_context, ensure_ascii=False)}"
+        )
+
+        try:
+            interaction = client.interactions.create(
+                model=self.config.gemini_model,
+                input=prompt,
+                system_instruction=_WORKFLOW_INSTRUCTION,
+                generation_config=_generation_config_for_model(
+                    self.config.gemini_model, self.config.thinking_level, max_tokens=4096
+                ),
+                response_format={
+                    "type": "text",
+                    "mime_type": "application/json",
+                    "schema": schema_dict,
+                },
+                store=False,
+            )
+        except Exception as exc:
+            raise _classify_api_error(exc) from exc
+
+        raw_text = getattr(interaction, "output_text", None) or ""
+        try:
+            slim = SlimWorkflowsOutput.model_validate_json(_strip_json_fences(raw_text))
+        except Exception as exc:
+            raise GeminiServiceError(
+                "INVALID_MODEL_JSON",
+                "Workflow generation returned malformed JSON. Please retry or generate an offline workflow.",
+                status_code=502,
+                retryable=True,
+            ) from exc
+
+        workflows, notes = hydrate_and_validate_workflows(slim, req, supported_ids)
+        return WorkflowGenerationResponse(
+            workflows=workflows,
+            categories=categories,
+            engine="gemini",
+            model=self.config.gemini_model,
+            generated_at=datetime.now(timezone.utc).isoformat(),
+            validation_notes=notes,
+        )

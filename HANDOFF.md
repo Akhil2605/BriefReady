@@ -4,7 +4,7 @@
 
 BriefReady uses a single-service-capable React + Flask architecture:
 - During local development, Vite (`frontend/` on port `5173`) proxies `/api/*` to Flask (`backend/app.py` on port `5000`).
-- In production (and when `frontend/dist` is built locally), Flask directly serves `frontend/dist` alongside `/api/health`, `/api/analyze`, `/api/analyze/stream` (SSE), and `/api/regenerate-section`.
+- In production (and when `frontend/dist` is built locally), Flask directly serves `frontend/dist` alongside `/api/health`, `/api/analyze`, `/api/analyze/stream` (SSE), `/api/workflows/generate`, and `/api/regenerate-section`.
 
 ---
 

@@ -367,3 +367,109 @@ class RegeneratedSectionOutput(BaseModel):
     is_unresolved: bool = Field(
         description="True if this section still depends on missing details or pending client decisions."
     )
+
+
+WorkflowCategoryId = Literal[
+    "project_lifecycle",
+    "user_journey",
+    "business_process",
+    "development",
+    "decision",
+]
+WorkflowNodeType = Literal["start", "process", "decision", "end"]
+WorkflowNodeStatus = Literal["confirmed", "unclear", "missing", "pending", "custom"]
+WorkflowEdgeBranch = Literal["default", "yes", "no"]
+
+
+class WorkflowDecisionBranch(BaseModel):
+    condition: str
+    yes_target: str = ""
+    no_target: str = ""
+
+
+class WorkflowNode(BaseModel):
+    id: str
+    type: WorkflowNodeType
+    title: str
+    description: str
+    status: WorkflowNodeStatus = "pending"
+    requirement_refs: list[str] = Field(default_factory=list)
+    evidence_refs: list[str] = Field(default_factory=list)
+    dependencies: list[str] = Field(default_factory=list)
+    decision_branch: WorkflowDecisionBranch | None = None
+
+
+class WorkflowEdge(BaseModel):
+    id: str
+    source: str
+    target: str
+    label: str = ""
+    branch: WorkflowEdgeBranch = "default"
+
+
+class WorkflowDefinition(BaseModel):
+    category: WorkflowCategoryId
+    title: str
+    description: str
+    nodes: list[WorkflowNode]
+    edges: list[WorkflowEdge]
+    decision_branches: list[dict[str, str]] = Field(default_factory=list)
+
+
+class WorkflowCategoryAvailability(BaseModel):
+    category: WorkflowCategoryId
+    label: str
+    supported: bool
+    reason: str
+
+
+class WorkflowGenerationRequest(BaseModel):
+    original_request: str
+    project_type: str = ""
+    confirmed_requirements: list[dict[str, object]] = Field(default_factory=list)
+    unclear_statements: list[dict[str, object]] = Field(default_factory=list)
+    missing_information: list[dict[str, object]] = Field(default_factory=list)
+    pending_decisions: list[dict[str, object]] = Field(default_factory=list)
+    deliverables: list[dict[str, object]] = Field(default_factory=list)
+    project_brief: dict[str, object] = Field(default_factory=dict)
+    use_fallback: bool = False
+
+
+class WorkflowGenerationResponse(BaseModel):
+    workflows: list[WorkflowDefinition]
+    categories: list[WorkflowCategoryAvailability]
+    engine: Literal["gemini", "fallback"]
+    model: str
+    generated_at: str
+    validation_notes: list[str] = Field(default_factory=list)
+
+
+class SlimWorkflowNode(BaseModel):
+    id: str
+    type: WorkflowNodeType
+    title: str
+    description: str
+    status: Literal["confirmed", "unclear", "missing", "pending"]
+    requirement_refs: list[str] = Field(default_factory=list)
+    evidence_refs: list[str] = Field(default_factory=list)
+
+
+class SlimWorkflowEdge(BaseModel):
+    source: str
+    target: str
+    label: str = ""
+    branch: WorkflowEdgeBranch = "default"
+
+
+class SlimWorkflowItem(BaseModel):
+    category: WorkflowCategoryId
+    title: str
+    description: str
+    nodes: list[SlimWorkflowNode]
+    edges: list[SlimWorkflowEdge]
+
+
+class SlimWorkflowsOutput(BaseModel):
+    """Compact schema for fast Gemini text-JSON workflow synthesis."""
+
+    workflows: list[SlimWorkflowItem]

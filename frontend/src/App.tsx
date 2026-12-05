@@ -1,8 +1,9 @@
-import { useCallback, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, Copy, Info, Loader2, RotateCcw, Trash2 } from "lucide-react";
 import {
   ApiClientError,
   analyzeClientRequestStream,
+  generateWorkflows,
   regenerateBriefSection,
 } from "./api/client";
 import { AnalysisResults } from "./components/AnalysisResults";
@@ -16,6 +17,10 @@ import { LandingIntro } from "./components/LandingIntro";
 import { ProjectBriefEditor } from "./components/ProjectBriefEditor";
 import { RequestAnalyzer, SAMPLE_CLIENT_REQUEST } from "./components/RequestAnalyzer";
 import { ToastRegion, type ToastItem } from "./components/ToastRegion";
+
+const WorkflowPanel = lazy(() =>
+  import("./components/WorkflowPanel").then((m) => ({ default: m.WorkflowPanel }))
+);
 import type {
   AnalysisResult,
   BriefSectionKey,
@@ -23,9 +28,22 @@ import type {
   DeliverableItem,
   ProjectBrief,
 } from "./types/brief";
+import type {
+  StoredWorkflowBundle,
+  WorkflowCategoryId,
+  WorkflowDefinition,
+} from "./types/workflow";
 import { formatCompleteBrief } from "./utils/formatters";
+import {
+  buildWorkflowCacheKey,
+  clearCachedWorkflowBundle,
+  computeWorkflowLayout,
+  loadCachedWorkflowBundle,
+  mergeRegeneratedWorkflow,
+  saveWorkflowBundle,
+} from "./utils/workflowLayout";
 
-type WorkspaceTab = "all" | "findings" | "brief" | "deliverables" | "questions";
+type WorkspaceTab = "all" | "findings" | "workflow" | "brief" | "deliverables" | "questions";
 
 export function App() {
   const [requestText, setRequestText] = useState("");
@@ -45,6 +63,13 @@ export function App() {
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [formResetKey, setFormResetKey] = useState(0);
+
+  const [workflowBundle, setWorkflowBundle] = useState<StoredWorkflowBundle | null>(null);
+  const [activeWorkflowCategory, setActiveWorkflowCategory] =
+    useState<WorkflowCategoryId>("project_lifecycle");
+  const [isGeneratingWorkflow, setIsGeneratingWorkflow] = useState(false);
+  const [workflowError, setWorkflowError] = useState<string | null>(null);
+  const [workflowDirty, setWorkflowDirty] = useState(false);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const resultsRef = useRef<HTMLDivElement>(null);
@@ -100,6 +125,13 @@ export function App() {
       setDeliverables(result.deliverables);
       setQuestions(result.client_questions);
       setPartialFindings(null);
+      setWorkflowError(null);
+      setWorkflowDirty(false);
+      const cachedWf = loadCachedWorkflowBundle(result.original_request);
+      setWorkflowBundle(cachedWf);
+      if (cachedWf?.workflows[0]) {
+        setActiveWorkflowCategory(cachedWf.workflows[0].category);
+      }
       setActiveTab("all");
 
       window.setTimeout(() => {
@@ -189,12 +221,18 @@ export function App() {
 
   const resetWorkspace = () => {
     setConfirmClearOpen(false);
+    if (analysis?.original_request) {
+      clearCachedWorkflowBundle(analysis.original_request);
+    }
     setRequestText("");
     setAnalysis(null);
     setPartialFindings(null);
     setBrief(null);
     setDeliverables([]);
     setQuestions([]);
+    setWorkflowBundle(null);
+    setWorkflowError(null);
+    setWorkflowDirty(false);
     setActiveQuote(null);
     setAnalysisError(null);
     setErrorFallbackAvailable(false);
@@ -203,6 +241,134 @@ export function App() {
     window.scrollTo({ top: 0, behavior: "smooth" });
     window.setTimeout(() => textareaRef.current?.focus({ preventScroll: true }), 180);
   };
+
+  const ensureWorkflowsLoaded = useCallback(
+    async (forceRegenerate = false, useFallbackOverride?: boolean) => {
+      if (!analysis || !brief || isGeneratingWorkflow) return;
+
+      if (!forceRegenerate) {
+        if (workflowBundle && workflowBundle.workflows.length > 0) return;
+        const cached = loadCachedWorkflowBundle(analysis.original_request);
+        if (cached && cached.workflows.length > 0) {
+          setWorkflowBundle(cached);
+          setActiveWorkflowCategory(cached.workflows[0].category);
+          return;
+        }
+      }
+
+      setIsGeneratingWorkflow(true);
+      setWorkflowError(null);
+      try {
+        const useFallback =
+          useFallbackOverride ?? analysis.metadata.engine === "fallback";
+        const resp = await generateWorkflows(analysis, brief, deliverables, {
+          useFallback,
+        });
+
+        const existingMap = new Map(
+          (workflowBundle?.workflows ?? []).map((w) => [w.category, w])
+        );
+        const mergedWorkflows = resp.workflows.map((wf) => {
+          const positioned: WorkflowDefinition = {
+            ...wf,
+            nodes: computeWorkflowLayout(wf.nodes, wf.edges, false),
+          };
+          return forceRegenerate
+            ? mergeRegeneratedWorkflow(existingMap.get(wf.category), positioned)
+            : positioned;
+        });
+
+        const nextBundle: StoredWorkflowBundle = {
+          cacheKey: buildWorkflowCacheKey(analysis.original_request),
+          savedAt: new Date().toISOString(),
+          engine: resp.engine,
+          model: resp.model,
+          workflows: mergedWorkflows,
+          categories: resp.categories,
+          validation_notes: resp.validation_notes,
+        };
+        setWorkflowBundle(nextBundle);
+        setWorkflowDirty(false);
+        saveWorkflowBundle(analysis.original_request, nextBundle);
+
+        if (
+          !mergedWorkflows.some((w) => w.category === activeWorkflowCategory) &&
+          mergedWorkflows[0]
+        ) {
+          setActiveWorkflowCategory(mergedWorkflows[0].category);
+        }
+        if (forceRegenerate) {
+          pushToast("Workflow regenerated (manual edits preserved)");
+        }
+      } catch (err) {
+        const msg =
+          err instanceof ApiClientError
+            ? err.message
+            : "Unable to generate workflows. Retry or build an offline workflow.";
+        setWorkflowError(msg);
+      } finally {
+        setIsGeneratingWorkflow(false);
+      }
+    },
+    [
+      activeWorkflowCategory,
+      analysis,
+      brief,
+      deliverables,
+      isGeneratingWorkflow,
+      pushToast,
+      workflowBundle,
+    ]
+  );
+
+  useEffect(() => {
+    if (
+      activeTab === "workflow" &&
+      analysis &&
+      brief &&
+      !workflowBundle &&
+      !isGeneratingWorkflow &&
+      !workflowError
+    ) {
+      void ensureWorkflowsLoaded(false);
+    }
+  }, [
+    activeTab,
+    analysis,
+    brief,
+    workflowBundle,
+    isGeneratingWorkflow,
+    workflowError,
+    ensureWorkflowsLoaded,
+  ]);
+
+  const handleUpdateWorkflow = useCallback(
+    (updated: WorkflowDefinition) => {
+      setWorkflowBundle((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          workflows: prev.workflows.map((w) =>
+            w.category === updated.category ? updated : w
+          ),
+        };
+      });
+      setWorkflowDirty(true);
+    },
+    []
+  );
+
+  const handleSaveWorkflows = useCallback(() => {
+    if (!analysis || !workflowBundle) return;
+    const saved: StoredWorkflowBundle = {
+      ...workflowBundle,
+      savedAt: new Date().toISOString(),
+    };
+    setWorkflowBundle(saved);
+    setWorkflowDirty(false);
+    saveWorkflowBundle(analysis.original_request, saved);
+    pushToast("Workflow changes saved");
+  }, [analysis, pushToast, workflowBundle]);
 
   const handleSelectQuote = (quote: string) => {
     setActiveQuote((prev) =>
@@ -441,6 +607,7 @@ export function App() {
                         analysis.missing_information.length
                       })`,
                     },
+                    { id: "workflow", label: "Workflows" },
                     { id: "brief", label: "Project brief (13 fields)" },
                     { id: "deliverables", label: `Deliverables (${deliverables.length})` },
                     { id: "questions", label: `Client questions (${questions.length})` },
@@ -465,65 +632,114 @@ export function App() {
               </div>
             </div>
 
-            {/* Persistent Evidence + Active Sections */}
-            <div className="br-workspace-grid">
-              <EvidenceViewer
-                originalRequest={analysis.original_request}
-                projectType={analysis.project_type}
-                evidence={analysis.evidence}
-                activeQuote={activeQuote}
-                onClearActiveQuote={() => setActiveQuote(null)}
-              />
+            {/* Persistent Evidence + Active Sections (Full width for interactive Workflow canvas) */}
+            {activeTab === "workflow" ? (
+              <div className="space-y-6">
+                <Suspense
+                  fallback={
+                    <section className="br-panel p-6 flex items-center gap-3 text-sm">
+                      <Loader2
+                        size={18}
+                        strokeWidth={1.75}
+                        className="animate-spin"
+                        style={{ color: "var(--royal-indigo)" }}
+                        aria-hidden="true"
+                      />
+                      <span style={{ color: "var(--color-ink)" }}>
+                        Loading interactive workflow canvas…
+                      </span>
+                    </section>
+                  }
+                >
+                  <WorkflowPanel
+                    workflows={workflowBundle?.workflows ?? []}
+                    categories={workflowBundle?.categories ?? []}
+                    activeCategory={activeWorkflowCategory}
+                    onSelectCategory={setActiveWorkflowCategory}
+                    onUpdateWorkflow={handleUpdateWorkflow}
+                    onSaveWorkflows={handleSaveWorkflows}
+                    onRegenerateWorkflows={() => void ensureWorkflowsLoaded(true)}
+                    onRunFallbackWorkflows={() => void ensureWorkflowsLoaded(true, true)}
+                    onNotify={pushToast}
+                    onSelectEvidenceQuote={handleSelectQuote}
+                    isGenerating={isGeneratingWorkflow}
+                    errorMessage={workflowError}
+                    engine={workflowBundle?.engine ?? null}
+                    hasUnsavedChanges={workflowDirty}
+                    savedAt={workflowBundle?.savedAt ?? null}
+                  />
+                </Suspense>
 
-              <div className="space-y-6 min-w-0">
-                {(activeTab === "all" || activeTab === "findings") && (
-                  <AnalysisResults
-                    analysis={analysis}
+                {activeQuote && (
+                  <EvidenceViewer
+                    originalRequest={analysis.original_request}
+                    projectType={analysis.project_type}
+                    evidence={analysis.evidence}
                     activeQuote={activeQuote}
-                    onSelectQuote={handleSelectQuote}
-                    onCopySection={handleCopyText}
+                    onClearActiveQuote={() => setActiveQuote(null)}
                   />
                 )}
+              </div>
+            ) : (
+              <div className="br-workspace-grid">
+                <EvidenceViewer
+                  originalRequest={analysis.original_request}
+                  projectType={analysis.project_type}
+                  evidence={analysis.evidence}
+                  activeQuote={activeQuote}
+                  onClearActiveQuote={() => setActiveQuote(null)}
+                />
 
-                {(activeTab === "all" || activeTab === "brief") && (
-                  <ProjectBriefEditor
-                    brief={brief}
-                    regeneratingKey={regeneratingKey}
-                    onUpdateField={handleUpdateBriefField}
-                    onRegenerateSection={handleRegenerateSection}
-                    onCopySection={handleCopyText}
-                    onCopyCompleteBrief={handleCopyCompleteBrief}
-                  />
-                )}
+                <div className="space-y-6 min-w-0">
+                  {(activeTab === "all" || activeTab === "findings") && (
+                    <AnalysisResults
+                      analysis={analysis}
+                      activeQuote={activeQuote}
+                      onSelectQuote={handleSelectQuote}
+                      onCopySection={handleCopyText}
+                    />
+                  )}
 
-                {(activeTab === "all" || activeTab === "deliverables") && (
-                  <DeliverablesChecklist
-                    deliverables={deliverables}
-                    onChange={setDeliverables}
-                    onCopySection={handleCopyText}
-                  />
-                )}
+                  {(activeTab === "all" || activeTab === "brief") && (
+                    <ProjectBriefEditor
+                      brief={brief}
+                      regeneratingKey={regeneratingKey}
+                      onUpdateField={handleUpdateBriefField}
+                      onRegenerateSection={handleRegenerateSection}
+                      onCopySection={handleCopyText}
+                      onCopyCompleteBrief={handleCopyCompleteBrief}
+                    />
+                  )}
 
-                {(activeTab === "all" || activeTab === "questions") && (
-                  <ClarificationQuestions
-                    questions={questions}
-                    onChange={setQuestions}
-                    onCopySection={handleCopyText}
-                  />
-                )}
+                  {(activeTab === "all" || activeTab === "deliverables") && (
+                    <DeliverablesChecklist
+                      deliverables={deliverables}
+                      onChange={setDeliverables}
+                      onCopySection={handleCopyText}
+                    />
+                  )}
 
-                <div className="flex justify-end">
-                  <button
-                    type="button"
-                    className="br-btn br-btn-secondary"
-                    onClick={() => setConfirmClearOpen(true)}
-                  >
-                    <RotateCcw size={15} strokeWidth={1.5} aria-hidden="true" />
-                    <span>Start New Analysis</span>
-                  </button>
+                  {(activeTab === "all" || activeTab === "questions") && (
+                    <ClarificationQuestions
+                      questions={questions}
+                      onChange={setQuestions}
+                      onCopySection={handleCopyText}
+                    />
+                  )}
+
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      className="br-btn br-btn-secondary"
+                      onClick={() => setConfirmClearOpen(true)}
+                    >
+                      <RotateCcw size={15} strokeWidth={1.5} aria-hidden="true" />
+                      <span>Start New Analysis</span>
+                    </button>
+                  </div>
                 </div>
               </div>
-            </div>
+            )}
           </div>
         )}
       </main>

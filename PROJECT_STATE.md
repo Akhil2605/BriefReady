@@ -15,8 +15,9 @@
 | 3. Core BriefReady Analysis | Completed | Implemented `ConfirmedRequirement`, `UnclearStatement`, `MissingInformation`, `PendingDecision`, `ProjectRisk`, `EvidenceItem` span offsets, and optional `ExternalReference` citations. |
 | 4. Editable Results | Completed | Built 13-field `ProjectBriefEditor` with edit preservation and per-section `/api/regenerate-section`, interactive `DeliverablesChecklist` (check/add/edit/delete/progress/copy), and prioritized `ClarificationQuestions` (Critical/Important/Optional, edit/delete/add/copy individual & copy all). |
 | 5. Validation & Reliability | Completed | Hardened `backend/validator.py` with unstated industry-vertical guard (`_INDUSTRY_VERTICAL_TERMS`) and `validate_partial_confirmed`; removed `"clothing"` assumptions from `backend/fallback_engine.py` for industry-neutral triage; preserved explicit API failures with Retry and user-triggered `use_fallback` support. |
-| 6. Design & Responsiveness | Completed | Applied Modern Digital Indigo & Violet palette via CSS custom properties, progressive SSE findings stream preview, clean plain-text evidence viewer at rest (highlights only on click), cleaned up technical badge copy, and `sloplint.mjs` (`0 FAIL, 1 WARN, 2 WAIVED`). |
-| 7. Deployment Preparation | Ready for Deploy | Production `render.yaml`, `Procfile`, `requirements.txt`, and built `frontend/dist` SPA verified locally via Flask. Public GitHub push and Render deploy require repository remote and Render account authorization. |
+| 6. Design & Responsiveness | Completed | Applied Modern Digital Indigo & Violet palette via CSS custom properties, progressive SSE findings stream preview, clean plain-text evidence viewer at rest (highlights only on click), cleaned up technical badge copy, and `sloplint.mjs` (`0 FAIL, 3 WARN, 2 WAIVED`). |
+| 7. Workflow Visualization | Completed | Built interactive `@xyflow/react` workflow workspace (`POST /api/workflows/generate`), lazy-loaded with `React.lazy`, supporting 5 grounded categories (`Project Lifecycle`, `User Journey`, `Business Process`, `Development`, `Decision Gates`), Start/End pills, Process nodes, SVG Diamond decision nodes with `Yes`/`No` connectors, full node/edge editor + `localStorage` cache (preserving manual edits on regenerate), and pure-frontend SVG, PNG, PDF, and JSON exports. |
+| 8. Deployment Preparation | Ready for Deploy | Production `render.yaml`, `Procfile`, `requirements.txt`, and built `frontend/dist` SPA verified locally via Flask. Public GitHub push and Render deploy require repository remote and Render account authorization. |
 
 ---
 
@@ -27,6 +28,7 @@
 - **Evidence Traceability:** Unmodified original request displayed cleanly without default highlights; clicking any confirmed quotation or unclear phrase highlights its exact span in the source text.
 - **Editable Project Brief (13 sections):** Project title, overview, objective, target audience, confirmed requirements, required pages/modules, feature requirements, technical requirements, deliverables, timeline, constraints/dependencies, acceptance criteria, and pending decisions. Absent fields default to `"Not specified"` and are marked `Unresolved`.
 - **Interactive Deliverables & Questions:** Add, edit, toggle, delete, track completion progress, and copy formatted outputs to clipboard with accessible toast feedback.
+- **Interactive Workflow Visualization:** Lazy-loaded React Flow workspace (`Workflows` tab) generating only categories supported by available project facts (`Project Lifecycle`, `User Journey`, `Business Process`, `Development`, `Decision Gates`) from existing analysis data, supporting zoom/pan/fit/reset, node & edge editing, adding/removing/connecting/disconnecting, `localStorage` persistence with custom-edit preservation on regeneration, and pure-frontend PNG, SVG, PDF, and JSON downloads (no image-generation APIs).
 - **Privacy & Safety:** Stateless in-memory handling, `store=False` on Gemini Interactions calls, client text excluded from server logs, native `<dialog>` confirmation before clearing workspace.
 
 ---
@@ -34,30 +36,32 @@
 ## Tests Executed & Observed Results
 
 1. **Automated Backend Test Suite (`pytest -v tests/`):**
-   - `15 passed in 4.31s` across `tests/test_api.py`, `tests/test_fallback.py`, and `tests/test_validator.py`.
-   - Covers `/api/health` secret protection, empty/overlong input rejection, explicit timeout/error propagation (no silent conversion to fallback), `use_fallback=True` offline mode, `/api/analyze/stream` SSE event ordering, `_TopLevelJsonFieldScanner` progressive parsing, `/api/regenerate-section`, verbatim span matching, unstated industry/tech/timeline downgrading, and all 5 Section 6 fallback benchmark prompts.
-2. **Live Gemini Streaming Verification (`gemini-3.5-flash-lite`, `thinking_level=low`):**
-   - **Prompt 1 (`"Create an e-commerce website."`):** `8.91s`, 10 stages, 9 partial updates, `engine=gemini`, confirmed `"Create an e-commerce website"` (quote `"Create an e-commerce website."`), zero `"clothing"` or `"apparel"` assumptions anywhere in payload, 4 domain-appropriate missing items, 7 unresolved brief fields.
-   - **Prompt 2 (`"Create an online clothing store with customer login and UPI payments."`):** `13.31s`, confirmed clothing store + customer login + UPI payments with exact quotes; Google Search triggered at `12.48s`, hit tier `429` cleanly in ~0.8s, activated 5m cooldown, and completed full analysis cleanly.
-   - **Prompt 3 (`"Build a hospital management system with doctor and patient dashboards."`):** `5.12s`, confirmed hospital management system + doctor and patient dashboards, identified healthcare auth/roles/compliance/integration gaps.
-   - **Prompt 4 (`"Develop a student attendance management application using Python and SQLite."`):** `8.05s`, confirmed student attendance management application + Python and SQLite with exact quotes, identified user roles/reporting/deployment gaps.
-   - **Prompt 5 (`"Create a website."`):** `6.12s`, confirmed `"Create a website"` (`"Create a website."`), 3 missing areas, 7 unresolved brief fields.
+   - `20 passed in 1.21s` across `tests/test_api.py`, `tests/test_fallback.py`, `tests/test_validator.py`, and `tests/test_workflows.py`.
+   - Covers `/api/health` secret protection, empty/overlong input rejection, explicit timeout/error propagation, `use_fallback=True` offline mode, `/api/analyze/stream` SSE event ordering, `_TopLevelJsonFieldScanner`, `/api/regenerate-section`, verbatim span matching, unstated industry/tech/timeline downgrading, all 5 fallback benchmark prompts, workflow category filtering, workflow quote/industry grounding, and zero image-generation API usage.
+2. **Live Gemini Streaming & Workflow Verification (`gemini-3.5-flash-lite`, `thinking_level=low`):**
+   - **Core Request Streaming (Prompts 1–5):** Completed in `5.12s`–`13.31s` across all 5 Section 6 prompts (`Create an e-commerce website.` -> zero clothing assumptions; hospital & student attendance apps grounded verbatim).
+   - **Workflow Generation (`generate_workflows`):** `"Create an online clothing store with customer login and UPI payments."` (`8.98s`, 5 workflows); `"Create a website."` (`4.65s`, 2 supported workflows only: `project_lifecycle`, `decision`; `Validation notes: []`).
 3. **Frontend Build & Static Audit:**
-   - `tsc && vite build`: passed (`dist/index.html` `0.96 kB`, CSS `23.11 kB`, JS `290.34 kB`).
-   - Hallmark `sloplint.mjs --genre modern-minimal --scope app`: `0 FAIL, 1 WARN, 2 WAIVED` across 15 files.
+   - `tsc && vite build`: passed in `4.25s` (`dist/index.html` `0.96 kB`, core `index` JS `299.11 kB` / `88.02 kB` gzip, lazy `WorkflowPanel` JS `294.12 kB` / `98.06 kB` gzip).
+   - Hallmark `sloplint.mjs --genre modern-minimal --scope app`: `0 FAIL, 3 WARN, 2 WAIVED` across 17 files.
 
 ---
 
 ## Important Source Files
 
-- `backend/app.py` — Flask API (`/api/health`, `/api/analyze`, `/api/analyze/stream`, `/api/regenerate-section`) and production SPA serving.
+- `backend/app.py` — Flask API (`/api/health`, `/api/analyze`, `/api/analyze/stream`, `/api/workflows/generate`, `/api/regenerate-section`) and production SPA serving.
 - `backend/config.py` — Environment configuration (`gemini-3.5-flash-lite`, `low` thinking default) and deprecated model substitution.
-- `backend/schemas.py` — Pydantic v2 contracts including slim Gemini extraction schema (`SlimGeminiExtractionOutput`), hydration, and API contracts.
-- `backend/gemini_service.py` — Streaming Google GenAI Interactions API integration (`analyze_request_stream`), incremental JSON parser, error classifier, 429 search circuit breaker, and repair pass.
+- `backend/schemas.py` — Pydantic v2 contracts including `SlimGeminiExtractionOutput`, `SlimWorkflowsOutput`, and workflow API contracts.
+- `backend/gemini_service.py` — Streaming Google GenAI Interactions API integration (`analyze_request_stream`, `generate_workflows`), incremental JSON parser, error classifier, 429 search circuit breaker, and repair pass.
 - `backend/validator.py` — Rule-based evidence verification, industry-neutrality & ungrounded assumption downgrading, progressive partial validation, deduplication, and brief sanitization.
+- `backend/workflow_engine.py` — Workflow category support detection, validation, and industry-neutral deterministic workflow builder.
 - `backend/fallback_engine.py` — Industry-neutral deterministic analyzer fallback (`offline-fallback`).
-- `frontend/src/api/client.ts` — SSE stream reader (`analyzeClientRequestStream`) and structured API client error metadata.
-- `frontend/src/App.tsx` — Root workspace state orchestration, progressive findings render, and retry/offline review flow.
+- `frontend/src/api/client.ts` — SSE stream reader (`analyzeClientRequestStream`), `generateWorkflows`, and structured API client error metadata.
+- `frontend/src/types/workflow.ts` — Frontend workflow graph, category, and cache interfaces.
+- `frontend/src/utils/workflowLayout.ts` — Longest-path DAG layout, dependency derivation, `localStorage` workflow persistence, and manual-edit merge helper.
+- `frontend/src/utils/workflowExport.ts` — Pure frontend vector SVG builder, HTML5 Canvas 2x PNG rasterizer, standalone PDF 1.4 writer, and JSON exporter.
+- `frontend/src/components/WorkflowNodes.tsx` & `WorkflowPanel.tsx` — React Flow custom terminal/process/diamond nodes, category tabs, canvas controls, node/edge inspector, and export controls.
+- `frontend/src/App.tsx` — Root workspace state orchestration, lazy workflow chunk loading/caching, progressive findings render, and retry/offline review flow.
 - `frontend/src/index.css` — Design tokens and responsive accessible styles.
 - `frontend/src/components/*` — `Header`, `LandingIntro`, `RequestAnalyzer`, `EvidenceViewer`, `AnalysisResults`, `ProjectBriefEditor`, `DeliverablesChecklist`, `ClarificationQuestions`, `ConfirmDialog`, `ToastRegion`, `Footer`.
 

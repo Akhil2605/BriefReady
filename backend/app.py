@@ -23,8 +23,11 @@ from backend.schemas import (
     ProjectBrief,
     RegeneratedSectionOutput,
     RegenerateSectionRequest,
+    WorkflowGenerationRequest,
+    WorkflowGenerationResponse,
 )
 from backend.validator import _sanitize_brief
+from backend.workflow_engine import build_fallback_workflows, detect_supported_categories
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger("briefready.api")
@@ -293,6 +296,67 @@ def create_app(
             ),
             200,
         )
+
+    @app.post("/api/workflows/generate")
+    def generate_workflows_endpoint() -> tuple[Any, int]:
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return jsonify({"error": "INVALID_JSON", "message": "Request body must be valid JSON."}), 400
+        try:
+            parsed_req = WorkflowGenerationRequest.model_validate(payload)
+        except ValidationError:
+            return jsonify({"error": "VALIDATION_ERROR", "message": "Invalid workflow generation payload."}), 400
+
+        original = parsed_req.original_request.strip()
+        if not original or len(original) > MAX_REQUEST_CHARS:
+            return jsonify({"error": "INVALID_INPUT", "message": "Valid original_request is required."}), 400
+
+        categories = detect_supported_categories(parsed_req)
+        supported_ids = [c.category for c in categories if c.supported]
+
+        if parsed_req.use_fallback or not cfg.ai_configured:
+            from datetime import datetime, timezone
+
+            workflows = build_fallback_workflows(parsed_req, supported_ids)
+            resp = WorkflowGenerationResponse(
+                workflows=workflows,
+                categories=categories,
+                engine="fallback",
+                model="offline-fallback",
+                generated_at=datetime.now(timezone.utc).isoformat(),
+                validation_notes=[],
+            )
+            return jsonify(resp.model_dump()), 200
+
+        try:
+            resp = service.generate_workflows(parsed_req)
+            return jsonify(resp.model_dump()), 200
+        except GeminiServiceError as exc:
+            logger.warning("Gemini workflow generation failed (%s)", exc.code)
+            return (
+                jsonify(
+                    {
+                        "error": exc.code,
+                        "message": exc.message,
+                        "fallback_available": True,
+                        "retryable": exc.retryable,
+                    }
+                ),
+                exc.status_code,
+            )
+        except Exception as exc:
+            logger.exception("Unexpected error during workflow generation: %s", type(exc).__name__)
+            return (
+                jsonify(
+                    {
+                        "error": "WORKFLOW_FAILED",
+                        "message": "Unable to generate workflow right now. Retry or generate an offline workflow.",
+                        "fallback_available": True,
+                        "retryable": True,
+                    }
+                ),
+                500,
+            )
 
     @app.get("/", defaults={"path": ""})
     @app.get("/<path:path>")

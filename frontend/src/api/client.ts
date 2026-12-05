@@ -5,6 +5,7 @@ import type {
   ProjectBrief,
   RegenerateSectionResponse,
 } from "../types/brief";
+import type { WorkflowGenerationResponse } from "../types/workflow";
 
 export class ApiClientError extends Error {
   code: string;
@@ -327,4 +328,69 @@ export async function regenerateBriefSection(
     throw new ApiClientError(code, msg, res.status);
   }
   return data as unknown as RegenerateSectionResponse;
+}
+
+export async function generateWorkflows(
+  analysis: AnalysisResult,
+  currentBrief: ProjectBrief,
+  currentDeliverables: AnalysisResult["deliverables"],
+  options: { useFallback?: boolean; signal?: AbortSignal } = {}
+): Promise<WorkflowGenerationResponse> {
+  let res: Response;
+  try {
+    res = await fetch("/api/workflows/generate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        original_request: analysis.original_request,
+        project_type: analysis.project_type,
+        confirmed_requirements: analysis.confirmed_requirements,
+        unclear_statements: analysis.unclear_statements,
+        missing_information: analysis.missing_information,
+        pending_decisions: analysis.pending_decisions,
+        deliverables: currentDeliverables,
+        project_brief: currentBrief,
+        use_fallback: Boolean(options.useFallback),
+      }),
+      signal: options.signal,
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") {
+      throw err;
+    }
+    throw new ApiClientError(
+      "BACKEND_UNREACHABLE",
+      "Network error while generating workflows. Check connectivity and try again.",
+      0,
+      true,
+      true
+    );
+  }
+
+  const data = await parseJsonSafe(res);
+  if (!res.ok) {
+    const code = typeof data?.error === "string" ? data.error : "WORKFLOW_FAILED";
+    const msg =
+      typeof data?.message === "string"
+        ? data.message
+        : "Unable to generate workflow structure.";
+    throw new ApiClientError(
+      code,
+      msg,
+      res.status,
+      Boolean(data?.fallback_available ?? true),
+      Boolean(data?.retryable ?? true)
+    );
+  }
+
+  if (!data || !Array.isArray(data.workflows)) {
+    throw new ApiClientError(
+      "MALFORMED_RESPONSE",
+      "Server returned an incomplete workflow payload.",
+      res.status,
+      true,
+      true
+    );
+  }
+  return data as unknown as WorkflowGenerationResponse;
 }

@@ -27,16 +27,17 @@ Every requirement listed as confirmed must be backed by an exact verbatim quotat
 - **Editable 13-Field Project Brief**: Structured brief where `"Not specified"` marks absent details, user edits are preserved across sections, and individual sections can be regenerated independently.
 - **Deliverables Checklist**: Interactive checklist tailored to the project type with progress tracking, inline editing, adding, deleting, and copy export.
 - **Client Clarification Questions**: Prioritized (`Critical`, `Important`, `Optional`) questions linked to specific gaps, editable inline, with single-question and copy-all actions.
+- **Interactive Workflow Visualization (`@xyflow/react`)**: Lazy-loaded interactive flowchart viewer and editor generating only categories supported by available project facts (`Project Lifecycle`, `User Journey`, `Business Process`, `Development`, `Decision Gates`) with Start/End pills, Process rectangles, SVG Diamond decision nodes (`Yes`/`No` branches), node/edge details inspector, add/remove/connect/disconnect editing, `localStorage` caching preserving manual edits on regenerate, and pure-frontend PNG, SVG, PDF, and JSON exports (zero image-generation APIs).
 - **Deterministic Python Validation & Industry-Neutral Fallback**: Verifies verbatim evidence quotations, strips unstated assumptions (industries, timelines, budgets, tech stacks), deduplicates entries, and provides explicit user-triggered offline fallback (`use_fallback: true`) if the AI service errors or times out rather than silently masking failures.
 
 ---
 
 ## Technology Stack & Architecture
 
-- **Frontend**: React 19, TypeScript, Vite, Tailwind CSS v4, Lucide icons (`lucide-react`).
+- **Frontend**: React 19, TypeScript, Vite, Tailwind CSS v4, `@xyflow/react`, Lucide icons (`lucide-react`).
 - **Backend**: Python 3, Flask 3, Pydantic v2, Flask-CORS, Gunicorn.
-- **AI Engine**: Google GenAI Python SDK (`google-genai >= 3.5.0`) using the **Interactions API** (`client.interactions.create`, `stream=True`) with slim structured JSON schema output (`SlimGeminiExtractionOutput`), `thinking_level=low` on `gemini-3.5-flash-lite`, `max_output_tokens=6144`, `store=False` for privacy, and automatic `google_search` grounding when relevant.
-- **Validation Layer**: Pure-Python verification (`backend/validator.py`) enforcing verbatim quote matching, unstated industry/tech/date guards, deduplication, and brief integrity checks.
+- **AI Engine**: Google GenAI Python SDK (`google-genai >= 3.5.0`) using the **Interactions API** (`client.interactions.create`, `stream=True`) with slim structured JSON schema output (`SlimGeminiExtractionOutput`, `SlimWorkflowsOutput`), `thinking_level=low` on `gemini-3.5-flash-lite`, `max_output_tokens=6144`, `store=False` for privacy, and automatic `google_search` grounding when relevant.
+- **Validation Layer**: Pure-Python verification (`backend/validator.py`, `backend/workflow_engine.py`) enforcing verbatim quote matching, unstated industry/tech/date guards, workflow category support checks, deduplication, and brief integrity checks. (`/api/workflows/generate` added alongside `/api/analyze/stream` and `/api/regenerate-section`.)
 
 ```
 ┌───────────────────────────┐       HTTP / SSE        ┌──────────────────────────────────┐

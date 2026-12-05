@@ -32,6 +32,9 @@
   --color-highlight: var(--electric-indigo);
   --color-accent-soft: var(--soft-violet);
   --color-backdrop: rgba(30, 27, 75, 0.48);
+  --color-glass-surface: rgba(255, 255, 255, 0.9);
+  --color-minimap-mask: rgba(237, 233, 254, 0.55);
+  --shadow-node: 0 4px 14px rgba(49, 46, 129, 0.08);
 
   /* Category Status Tokens (4.5:1+ verified contrast pairs) */
   --color-confirmed-bg: #ecfdf5;
@@ -512,6 +515,181 @@
 
 @media (prefers-reduced-motion: reduce) {
   .br-progress-fill {
+    transition: none;
+  }
+}
+
+/* Interactive Workflow Workspace */
+.br-wf-tablist {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: var(--space-2);
+  overflow-x: auto;
+  border-block-end: 1px solid var(--color-border);
+  padding-block-end: var(--space-1);
+}
+
+.br-wf-tab {
+  position: relative;
+  flex: none;
+  min-block-size: 40px;
+  padding: var(--space-2) var(--space-3);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-ink-muted);
+  font-size: 0.875rem;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.br-wf-tab:hover {
+  color: var(--color-ink);
+  background-color: var(--lavender);
+}
+
+.br-wf-tab[aria-selected="true"] {
+  color: var(--primary-indigo);
+  font-weight: 600;
+}
+
+.br-wf-tab[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  border-block-end: 3px solid var(--royal-indigo);
+}
+
+@media (pointer: coarse) {
+  .br-wf-tab {
+    min-block-size: 44px;
+  }
+}
+
+.br-wf-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+  align-items: start;
+}
+
+@media (min-width: 1120px) {
+  .br-wf-grid {
+    grid-template-columns: minmax(0, 1fr) 310px;
+  }
+}
+
+.br-wf-canvas-shell {
+  inline-size: 100%;
+  block-size: 420px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--color-border);
+  background-color: var(--ice-white);
+  overflow: hidden;
+}
+
+.br-wf-canvas-shell .react-flow {
+  color-scheme: light;
+  --xy-background-color: var(--ice-white);
+  --xy-minimap-background-color: var(--pure-white);
+  --xy-controls-button-background-color: var(--pure-white);
+  --xy-controls-button-background-color-hover: var(--lavender);
+  --xy-controls-button-color: var(--dark-text);
+  --xy-controls-button-border-color: var(--color-border);
+}
+
+@media (min-width: 768px) {
+  .br-wf-canvas-shell {
+    block-size: 540px;
+  }
+}
+
+.br-wf-inspector {
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--color-border);
+  background-color: var(--color-glass-surface);
+  backdrop-filter: blur(8px);
+}
+
+.br-wf-node {
+  border: 1.5px solid var(--color-border);
+  background-color: var(--color-glass-surface);
+  backdrop-filter: blur(8px);
+  box-shadow: var(--shadow-node);
+  padding: var(--space-3);
+  transition-property: border-color, opacity, transform;
+  transition-duration: var(--duration-fast);
+  transition-timing-function: var(--ease-out);
+}
+
+.br-wf-node-terminal {
+  inline-size: 216px;
+  min-block-size: 72px;
+  border-radius: 9999px;
+  padding-inline: var(--space-4);
+}
+
+.br-wf-node-process {
+  inline-size: 236px;
+  border-radius: var(--radius-lg);
+}
+
+.br-wf-node-decision {
+  position: relative;
+  inline-size: 224px;
+  block-size: 148px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.br-wf-diamond-svg {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  pointer-events: none;
+  filter: drop-shadow(0 4px 10px var(--color-border));
+}
+
+.br-wf-diamond-content {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  inline-size: 100%;
+  padding-inline: var(--space-5);
+}
+
+.br-wf-node-selected {
+  outline: 2px solid var(--electric-indigo);
+  outline-offset: 2px;
+}
+
+.br-wf-handle {
+  inline-size: 10px;
+  block-size: 10px;
+  border: 2px solid var(--pure-white);
+  background-color: var(--royal-indigo);
+}
+
+.br-wf-index-btn {
+  border: 1px solid var(--color-border);
+  background-color: var(--pure-white);
+  color: var(--color-ink);
+  cursor: pointer;
+}
+
+.br-wf-index-btn:hover {
+  border-color: var(--electric-indigo);
+  background-color: var(--lavender);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .br-wf-node {
     transition: none;
   }
 }
