@@ -1,0 +1,7 @@
+Terminal1 (Backend):
+cd d:\BRIEFREADY
+.venv\Scripts\python.exe -m backend.app
+
+Terminal2 (Frontend):
+cd d:\BRIEFREADY\frontend
+npm run dev
