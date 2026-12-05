@@ -145,6 +145,15 @@ export function rankAndDeduplicateQuestions(questions: ClientQuestion[]): Client
   return kept;
 }
 
+function resolveInheritedStatus(
+  statuses: WorkflowNodeStatus[]
+): WorkflowNodeStatus {
+  if (statuses.some((s) => s === "missing")) return "missing";
+  if (statuses.some((s) => s === "unclear")) return "unclear";
+  if (statuses.some((s) => s === "assumed" || s === "pending")) return "assumed";
+  return "confirmed";
+}
+
 export function propagateStatusToWorkflowBundle(
   bundle: StoredWorkflowBundle | null,
   acceptedChanges: Array<{
@@ -152,15 +161,24 @@ export function propagateStatusToWorkflowBundle(
     label: string;
     newStatus: WorkflowNodeStatus;
     replyQuote: string;
-  }>
+  }>,
+  allItemStatuses?: Record<string, WorkflowNodeStatus>
 ): StoredWorkflowBundle | null {
   if (!bundle || acceptedChanges.length === 0) return bundle;
 
   const byId = new Map(acceptedChanges.map((c) => [c.itemId, c]));
+  const combinedStatusMap = new Map<string, WorkflowNodeStatus>(
+    Object.entries(allItemStatuses ?? {})
+  );
+  for (const c of acceptedChanges) {
+    combinedStatusMap.set(c.itemId, c.newStatus);
+  }
 
   const updatedWorkflows = bundle.workflows.map((wf) => ({
     ...wf,
     nodes: wf.nodes.map((node) => {
+      if (node.source === "user" || node.isCustom) return node;
+
       let match = node.requirement_refs
         .map((ref) => byId.get(ref))
         .find((hit) => Boolean(hit));
@@ -183,9 +201,18 @@ export function propagateStatusToWorkflowBundle(
         match.replyQuote && !node.evidence_refs.includes(match.replyQuote)
           ? [...node.evidence_refs, match.replyQuote]
           : node.evidence_refs;
+
+      const resolvedStatuses = node.requirement_refs
+        .map((ref) => combinedStatusMap.get(ref))
+        .filter((s): s is WorkflowNodeStatus => Boolean(s));
+      const nextStatus =
+        resolvedStatuses.length > 0
+          ? resolveInheritedStatus(resolvedStatuses)
+          : match.newStatus;
+
       return {
         ...node,
-        status: match.newStatus,
+        status: nextStatus,
         evidence_refs: nextEvidence,
       };
     }),

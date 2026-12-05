@@ -16,6 +16,7 @@ import "@xyflow/react/dist/style.css";
 import {
   AlertCircle,
   Download,
+  ExternalLink,
   FileCode2,
   FileJson,
   FileText,
@@ -27,11 +28,14 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
+  Sparkles,
   Trash2,
   Unlink,
+  X,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
+import { StatusBadge } from "./StatusBadge";
 import type {
   WorkflowCategoryAvailability,
   WorkflowCategoryId,
@@ -51,6 +55,12 @@ import {
 } from "../utils/workflowExport";
 import { WORKFLOW_NODE_TYPES, type BriefFlowNode } from "./WorkflowNodes";
 
+interface AnalysisRefSummary {
+  label: string;
+  status: WorkflowNodeStatus;
+  quote?: string;
+}
+
 interface WorkflowPanelProps {
   workflows: WorkflowDefinition[];
   categories: WorkflowCategoryAvailability[];
@@ -58,10 +68,13 @@ interface WorkflowPanelProps {
   onSelectCategory: (category: WorkflowCategoryId) => void;
   onUpdateWorkflow: (updated: WorkflowDefinition) => void;
   onSaveWorkflows: () => void;
+  onDeleteSavedWorkflows: () => void;
+  onGenerateWorkflows: () => void;
   onRegenerateWorkflows: () => void;
   onRunFallbackWorkflows: () => void;
   onNotify: (message: string) => void;
-  onSelectEvidenceQuote?: (quote: string) => void;
+  onSelectEvidenceQuote?: (quote: string, itemId?: string) => void;
+  analysisItemsById?: Record<string, AnalysisRefSummary>;
   isGenerating: boolean;
   errorMessage: string | null;
   engine: "gemini" | "fallback" | null;
@@ -118,7 +131,7 @@ function toFlowEdges(workflow: WorkflowDefinition): Edge[] {
       },
       labelBgStyle: {
         fill: "var(--pure-white)",
-        fillOpacity: 0.94,
+        fillOpacity: 1,
         stroke: color,
         strokeWidth: 1,
       },
@@ -201,9 +214,11 @@ interface InnerWorkflowCanvasProps {
   workflow: WorkflowDefinition;
   onUpdateWorkflow: (updated: WorkflowDefinition) => void;
   onSaveWorkflows: () => void;
+  onDeleteSavedWorkflows: () => void;
   onRegenerateWorkflows: () => void;
   onNotify: (message: string) => void;
-  onSelectEvidenceQuote?: (quote: string) => void;
+  onSelectEvidenceQuote?: (quote: string, itemId?: string) => void;
+  analysisItemsById?: Record<string, AnalysisRefSummary>;
   isGenerating: boolean;
   engine: "gemini" | "fallback" | null;
   hasUnsavedChanges: boolean;
@@ -214,9 +229,11 @@ function InnerWorkflowCanvas({
   workflow,
   onUpdateWorkflow,
   onSaveWorkflows,
+  onDeleteSavedWorkflows,
   onRegenerateWorkflows,
   onNotify,
   onSelectEvidenceQuote,
+  analysisItemsById,
   isGenerating,
   engine,
   hasUnsavedChanges,
@@ -230,6 +247,29 @@ function InnerWorkflowCanvas({
   const [connectLabel, setConnectLabel] = useState<string>("");
   const [connectBranch, setConnectBranch] = useState<WorkflowEdgeBranch>("default");
   const [isExporting, setIsExporting] = useState(false);
+  const [isMobileViewport, setIsMobileViewport] = useState(() =>
+    typeof window !== "undefined" ? window.matchMedia("(max-width: 767px)").matches : false
+  );
+
+  useEffect(() => {
+    const mq = window.matchMedia("(max-width: 767px)");
+    const onChange = () => setIsMobileViewport(mq.matches);
+    onChange();
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+
+  useEffect(() => {
+    if (!isMobileViewport || (!selectedNodeId && !selectedEdgeId)) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setSelectedNodeId(null);
+        setSelectedEdgeId(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isMobileViewport, selectedEdgeId, selectedNodeId]);
 
   const idPrefix = useId();
   const titleInputId = `${idPrefix}-node-title`;
@@ -402,6 +442,7 @@ function InnerWorkflowCanvas({
       title: defaultTitle,
       description: "Custom workflow step added in editor.",
       status: "custom",
+      source: "user",
       requirement_refs: [],
       evidence_refs: [],
       dependencies: selectedNode ? [selectedNode.title] : [],
@@ -651,6 +692,14 @@ function InnerWorkflowCanvas({
             <Save size={14} strokeWidth={1.5} aria-hidden="true" />
             <span>Save workflow</span>
           </button>
+          <button
+            type="button"
+            className="br-btn br-btn-danger-ghost text-xs"
+            onClick={onDeleteSavedWorkflows}
+          >
+            <Trash2 size={14} strokeWidth={1.5} aria-hidden="true" />
+            <span>Delete saved workflow</span>
+          </button>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5" aria-label="Workflow export formats">
@@ -696,6 +745,10 @@ function InnerWorkflowCanvas({
           </button>
         </div>
       </div>
+
+      <p className="text-xs" style={{ color: "var(--color-ink-muted)" }}>
+        Workflow edits are saved only in this browser&apos;s localStorage and never stored on the server.
+      </p>
 
       {/* Canvas + Inspector Grid */}
       <div className="br-wf-grid">
@@ -745,14 +798,53 @@ function InnerWorkflowCanvas({
           </ReactFlow>
         </div>
 
-        {/* Details & Editor Sidebar */}
-        <aside className="br-wf-inspector p-4 space-y-4" aria-label="Workflow node details">
+        {/* Details & Editor Sidebar / Mobile Bottom Sheet */}
+        <div
+          className="br-wf-sheet-backdrop"
+          data-sheet-open={isMobileViewport && (selectedNode || selectedEdge) ? "true" : "false"}
+          onClick={(e) => {
+            if (isMobileViewport && e.target === e.currentTarget) {
+              setSelectedNodeId(null);
+              setSelectedEdgeId(null);
+            }
+          }}
+        >
+          <aside
+            className="br-wf-inspector p-4 space-y-4"
+            role={isMobileViewport && (selectedNode || selectedEdge) ? "dialog" : undefined}
+            aria-modal={isMobileViewport && (selectedNode || selectedEdge) ? "true" : undefined}
+            aria-label="Workflow node details"
+          >
+            {isMobileViewport && (selectedNode || selectedEdge) && (
+              <div className="flex items-center justify-between gap-2 pb-2 br-row-divider">
+                <span className="text-xs font-medium" style={{ color: "var(--color-ink-muted)" }}>
+                  Tap backdrop or Close to return to canvas
+                </span>
+                <button
+                  type="button"
+                  className="br-btn br-btn-ghost text-xs px-2 py-1"
+                  onClick={() => {
+                    setSelectedNodeId(null);
+                    setSelectedEdgeId(null);
+                  }}
+                  aria-label="Close details sheet"
+                >
+                  <X size={14} strokeWidth={1.75} aria-hidden="true" />
+                  <span>Close</span>
+                </button>
+              </div>
+            )}
           {selectedNode ? (
             <div className="space-y-3">
               <div className="flex items-center justify-between gap-2 pb-2 br-row-divider">
-                <h4 className="text-sm font-semibold" style={{ color: "var(--color-ink)" }}>
-                  Node Details
-                </h4>
+                <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                  <h4 className="text-sm font-semibold" style={{ color: "var(--color-ink)" }}>
+                    Node Details
+                  </h4>
+                  {(selectedNode.source === "user" || selectedNode.isCustom) && (
+                    <span className="br-tag br-tag-pending">User added</span>
+                  )}
+                </div>
                 <button
                   type="button"
                   className="br-btn br-btn-danger-ghost text-xs"
@@ -761,6 +853,9 @@ function InnerWorkflowCanvas({
                   <Trash2 size={14} strokeWidth={1.5} aria-hidden="true" />
                   <span>Remove</span>
                 </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <StatusBadge status={selectedNode.status} />
               </div>
 
               <div>
@@ -829,21 +924,30 @@ function InnerWorkflowCanvas({
                   >
                     Status
                   </label>
-                  <select
-                    id={statusSelectId}
-                    value={selectedNode.status}
-                    onChange={(e) =>
-                      handleEditSelectedNode({ status: e.target.value as WorkflowNodeStatus })
-                    }
-                    className="br-field text-xs"
-                  >
-                    <option value="confirmed">Confirmed (Client Provided)</option>
-                    <option value="unclear">Unclear</option>
-                    <option value="missing">Missing</option>
-                    <option value="assumed">Assumed (AI Suggested)</option>
-                    <option value="pending">Pending confirmation</option>
-                    <option value="custom">Edited</option>
-                  </select>
+                  {selectedNode.source === "user" || selectedNode.isCustom ? (
+                    <select
+                      id={statusSelectId}
+                      value={selectedNode.status}
+                      onChange={(e) =>
+                        handleEditSelectedNode({ status: e.target.value as WorkflowNodeStatus })
+                      }
+                      className="br-field text-xs"
+                    >
+                      <option value="custom">User added</option>
+                      <option value="confirmed">Confirmed (Client Provided)</option>
+                      <option value="unclear">Unclear</option>
+                      <option value="missing">Missing</option>
+                      <option value="assumed">Assumed (AI Suggested)</option>
+                    </select>
+                  ) : (
+                    <p
+                      id={statusSelectId}
+                      className="text-xs py-1.5"
+                      style={{ color: "var(--color-ink-muted)" }}
+                    >
+                      Inherited from linked requirement status
+                    </p>
+                  )}
                 </div>
               </div>
 
@@ -860,35 +964,83 @@ function InnerWorkflowCanvas({
                 </div>
               )}
 
-              {(selectedNode.requirement_refs.length > 0 ||
-                selectedNode.evidence_refs.length > 0) && (
-                <div className="pt-2 br-row-divider space-y-2">
-                  {selectedNode.requirement_refs.length > 0 && (
-                    <p className="text-xs" style={{ color: "var(--color-ink-secondary)" }}>
-                      Requirement refs: {selectedNode.requirement_refs.join(", ")}
-                    </p>
-                  )}
-                  {selectedNode.evidence_refs.length > 0 && (
-                    <div className="space-y-1">
-                      <p className="text-xs font-medium" style={{ color: "var(--color-ink-secondary)" }}>
-                        Evidence quotations
-                      </p>
-                      <div className="flex flex-wrap gap-1.5">
-                        {selectedNode.evidence_refs.map((quote) => (
-                          <button
-                            key={quote}
-                            type="button"
-                            onClick={() => onSelectEvidenceQuote?.(quote)}
-                            className="br-evidence-btn text-xs"
-                          >
-                            “{quote}”
-                          </button>
-                        ))}
+              {(() => {
+                const linkedEntries = selectedNode.requirement_refs.map((refId) => ({
+                  refId,
+                  info: analysisItemsById?.[refId],
+                }));
+                const resolvedQuotes = Array.from(
+                  new Set(
+                    [
+                      ...selectedNode.evidence_refs,
+                      ...linkedEntries
+                        .map((e) => e.info?.quote ?? "")
+                        .filter((q) => Boolean(q)),
+                    ].filter((q) => q.trim().length > 0)
+                  )
+                );
+                if (linkedEntries.length === 0 && resolvedQuotes.length === 0) return null;
+                return (
+                  <div className="pt-2 br-row-divider space-y-2.5">
+                    {linkedEntries.length > 0 && (
+                      <div className="space-y-1.5">
+                        <p className="text-xs font-medium" style={{ color: "var(--color-ink-secondary)" }}>
+                          Linked requirements ({linkedEntries.length})
+                        </p>
+                        <ul className="space-y-1.5 text-xs">
+                          {linkedEntries.map(({ refId, info }) => (
+                            <li key={refId} className="space-y-0.5">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {info && <StatusBadge status={info.status} compact />}
+                                <span style={{ color: "var(--color-ink)" }}>
+                                  {info ? info.label : refId}
+                                </span>
+                              </div>
+                            </li>
+                          ))}
+                        </ul>
                       </div>
-                    </div>
-                  )}
-                </div>
-              )}
+                    )}
+                    {resolvedQuotes.length > 0 && (
+                      <div className="space-y-1.5">
+                        <p className="text-xs font-medium" style={{ color: "var(--color-ink-secondary)" }}>
+                          Evidence quotations
+                        </p>
+                        <ul className="space-y-1.5">
+                          {resolvedQuotes.map((quote) => {
+                            const matchingEntry = linkedEntries.find(
+                              (e) =>
+                                e.info?.quote &&
+                                e.info.quote.trim().toLowerCase() === quote.trim().toLowerCase()
+                            );
+                            return (
+                              <li key={quote} className="space-y-1">
+                                <p className="text-xs italic" style={{ color: "var(--color-ink-muted)" }}>
+                                  “{quote}”
+                                </p>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    onSelectEvidenceQuote?.(quote, matchingEntry?.refId);
+                                    if (isMobileViewport) {
+                                      setSelectedNodeId(null);
+                                      setSelectedEdgeId(null);
+                                    }
+                                  }}
+                                  className="br-btn br-btn-secondary text-xs py-1 px-2.5"
+                                >
+                                  <ExternalLink size={12} strokeWidth={1.75} aria-hidden="true" />
+                                  <span>Show in request</span>
+                                </button>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               {/* Outgoing Connections */}
               <div className="pt-2 br-row-divider space-y-2">
@@ -1107,7 +1259,8 @@ function InnerWorkflowCanvas({
               </div>
             </div>
           )}
-        </aside>
+          </aside>
+        </div>
       </div>
     </div>
   );
@@ -1120,10 +1273,13 @@ export function WorkflowPanel({
   onSelectCategory,
   onUpdateWorkflow,
   onSaveWorkflows,
+  onDeleteSavedWorkflows,
+  onGenerateWorkflows,
   onRegenerateWorkflows,
   onRunFallbackWorkflows,
   onNotify,
   onSelectEvidenceQuote,
+  analysisItemsById,
   isGenerating,
   errorMessage,
   engine,
@@ -1215,6 +1371,39 @@ export function WorkflowPanel({
         </div>
       )}
 
+      {!isGenerating && !errorMessage && workflows.length === 0 && (
+        <div className="py-10 px-4 rounded-lg br-row-divider space-y-4">
+          <div className="max-w-xl space-y-2">
+            <h3 className="text-base font-semibold" style={{ color: "var(--color-ink)" }}>
+              Generate workflow diagrams from this analysis
+            </h3>
+            <p className="text-sm" style={{ color: "var(--color-ink-muted)" }}>
+              Workflows are generated only when you click Generate Workflow and cached in your browser by SHA-256 of the analysis.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              className="br-btn br-btn-primary text-sm"
+              onClick={onGenerateWorkflows}
+            >
+              <Sparkles size={15} strokeWidth={1.75} aria-hidden="true" />
+              <span>Generate Workflow</span>
+            </button>
+            <button
+              type="button"
+              className="br-btn br-btn-secondary text-sm"
+              onClick={onRunFallbackWorkflows}
+            >
+              <span>Build Offline Workflow</span>
+            </button>
+          </div>
+          <p className="text-xs" style={{ color: "var(--color-ink-muted)" }}>
+            Saved workflows live strictly in localStorage in this browser (zero server storage).
+          </p>
+        </div>
+      )}
+
       {errorMessage && (
         <div
           role="alert"
@@ -1234,7 +1423,7 @@ export function WorkflowPanel({
               type="button"
               disabled={isGenerating}
               className="br-btn br-btn-secondary text-xs whitespace-nowrap"
-              onClick={onRegenerateWorkflows}
+              onClick={workflows.length === 0 ? onGenerateWorkflows : onRegenerateWorkflows}
             >
               Retry Generation
             </button>
@@ -1250,7 +1439,7 @@ export function WorkflowPanel({
         </div>
       )}
 
-      {supportedCategories.length > 0 && activeWorkflow && (
+      {!errorMessage && supportedCategories.length > 0 && activeWorkflow && (
         <>
           <div
             role="tablist"
@@ -1285,9 +1474,11 @@ export function WorkflowPanel({
               workflow={activeWorkflow}
               onUpdateWorkflow={onUpdateWorkflow}
               onSaveWorkflows={onSaveWorkflows}
+              onDeleteSavedWorkflows={onDeleteSavedWorkflows}
               onRegenerateWorkflows={onRegenerateWorkflows}
               onNotify={onNotify}
               onSelectEvidenceQuote={onSelectEvidenceQuote}
+              analysisItemsById={analysisItemsById}
               isGenerating={isGenerating}
               engine={engine}
               hasUnsavedChanges={hasUnsavedChanges}

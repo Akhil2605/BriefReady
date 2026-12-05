@@ -53,6 +53,7 @@ from backend.schemas import (
 )
 from backend.validator import validate_and_build_result, validate_partial_confirmed
 from backend.workflow_engine import (
+    WorkflowValidationError,
     detect_supported_categories,
     hydrate_and_validate_workflows,
 )
@@ -86,14 +87,10 @@ _WORKFLOW_INSTRUCTION = """You are BriefReady generating structured visual workf
 Rules:
 1. Generate workflows ONLY for the requested supported category IDs. Do NOT emit unsupported categories.
 2. Stay 100% faithful to original_request and the provided confirmed/unclear/missing/pending items. NEVER invent industries, features, timelines, or technologies absent from the request.
-3. Each workflow must contain 4 to 7 concise nodes using types: "start", "process", "decision", "end".
-4. Every "decision" node MUST include distinct outgoing edges with branch="yes" (label starting "Yes") and branch="no" (label starting "No").
-5. Node status MUST accurately reflect evidence:
-   - "confirmed": directly stated in confirmed_requirements; copy exact substring from original_request into evidence_refs and matching ID into requirement_refs.
-   - "unclear": ambiguous requirement needing definition.
-   - "missing": absent project detail identified in missing_information.
-   - "pending": client/delivery choice from pending_decisions or downstream deliverable step.
-6. Edge source and target MUST match valid node IDs in that workflow. Keep titles (<= 40 chars) and descriptions (1 concise sentence) crisp."""
+3. Each workflow must contain 4 to 10 concise nodes (strictly at most 25) using types: "start", "process", "decision", "end", with unique node IDs.
+4. Every workflow MUST have exact 1 "start" node, at least 1 "end" node, zero orphan/disconnected nodes, and all edges pointing only to existing node IDs.
+5. Every "decision" node MUST have exact 2 outgoing edges: one with branch="yes" (label starting "Yes") and one with branch="no" (label starting "No").
+6. EVERY node (including start and end) MUST reference at least one real item ID (e.g. req-1, unc-1, mis-1, dec-1) in requirement_refs and exact verbatim quotes from original_request in evidence_refs when available. Do NOT output status; status is computed by Python."""
 
 _REPLY_INSTRUCTION = """You are BriefReady evaluating a CLIENT REPLY against open requirement items.
 Rules:
@@ -847,7 +844,15 @@ class GeminiAnalyzerService:
                 retryable=True,
             ) from exc
 
-        workflows, notes = hydrate_and_validate_workflows(slim, req, supported_ids)
+        try:
+            workflows, notes = hydrate_and_validate_workflows(slim, req, supported_ids)
+        except WorkflowValidationError as exc:
+            raise GeminiServiceError(
+                "WORKFLOW_VALIDATION_FAILED",
+                str(exc),
+                status_code=422,
+                retryable=True,
+            ) from exc
         return WorkflowGenerationResponse(
             workflows=workflows,
             categories=categories,

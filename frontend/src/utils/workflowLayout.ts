@@ -1,30 +1,142 @@
+import dagre from "@dagrejs/dagre";
+import type { AnalysisResult, ClientQuestion, DeliverableItem, ProjectBrief } from "../types/brief";
 import type {
   StoredWorkflowBundle,
   WorkflowDefinition,
   WorkflowEdgeItem,
   WorkflowNodeItem,
-  WorkflowPosition,
 } from "../types/workflow";
 
-const STORAGE_PREFIX = "briefready_workflow_v1_";
+const STORAGE_PREFIX = "briefready_workflow_v2_";
+const SAVED_WORKSPACE_KEY = "briefready_saved_workspace_v2";
 
-export function buildWorkflowCacheKey(originalRequest: string): string {
-  const normalized = originalRequest.trim().replace(/\s+/g, " ").toLowerCase();
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < normalized.length; i++) {
-    hash ^= normalized.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return `${STORAGE_PREFIX}${(hash >>> 0).toString(16)}`;
+export interface SavedWorkspaceSnapshot {
+  cacheKey: string;
+  savedAt: string;
+  analysis: AnalysisResult;
+  brief: ProjectBrief;
+  deliverables: DeliverableItem[];
+  questions: ClientQuestion[];
 }
 
-export function loadCachedWorkflowBundle(originalRequest: string): StoredWorkflowBundle | null {
+/** Pure TypeScript synchronous FIPS 180-4 SHA-256 hex digest (works across http/https/test envs). */
+export function sha256Hex(input: string): string {
+  const bytes = new TextEncoder().encode(input);
+  const K = new Uint32Array([
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+  ]);
+  const H = new Uint32Array([
+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+    0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+  ]);
+
+  const bitLen = bytes.length * 8;
+  const paddedLen = Math.ceil((bytes.length + 9) / 64) * 64;
+  const padded = new Uint8Array(paddedLen);
+  padded.set(bytes);
+  padded[bytes.length] = 0x80;
+  const view = new DataView(padded.buffer);
+  view.setUint32(paddedLen - 8, Math.floor(bitLen / 0x100000000), false);
+  view.setUint32(paddedLen - 4, bitLen >>> 0, false);
+
+  const W = new Uint32Array(64);
+  const rotr = (x: number, n: number) => (x >>> n) | (x << (32 - n));
+
+  for (let i = 0; i < paddedLen; i += 64) {
+    for (let t = 0; t < 16; t++) {
+      W[t] = view.getUint32(i + t * 4, false);
+    }
+    for (let t = 16; t < 64; t++) {
+      const s0 = rotr(W[t - 15], 7) ^ rotr(W[t - 15], 18) ^ (W[t - 15] >>> 3);
+      const s1 = rotr(W[t - 2], 17) ^ rotr(W[t - 2], 19) ^ (W[t - 2] >>> 10);
+      W[t] = (W[t - 16] + s0 + W[t - 7] + s1) >>> 0;
+    }
+
+    let [a, b, c, d, e, f, g, h] = H;
+    for (let t = 0; t < 64; t++) {
+      const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+      const ch = (e & f) ^ (~e & g);
+      const temp1 = (h + S1 + ch + K[t] + W[t]) >>> 0;
+      const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const temp2 = (S0 + maj) >>> 0;
+      h = g;
+      g = f;
+      f = e;
+      e = (d + temp1) >>> 0;
+      d = c;
+      c = b;
+      b = a;
+      a = (temp1 + temp2) >>> 0;
+    }
+
+    H[0] = (H[0] + a) >>> 0;
+    H[1] = (H[1] + b) >>> 0;
+    H[2] = (H[2] + c) >>> 0;
+    H[3] = (H[3] + d) >>> 0;
+    H[4] = (H[4] + e) >>> 0;
+    H[5] = (H[5] + f) >>> 0;
+    H[6] = (H[6] + g) >>> 0;
+    H[7] = (H[7] + h) >>> 0;
+  }
+
+  return Array.from(H, (v) => v.toString(16).padStart(8, "0")).join("");
+}
+
+function canonicalAnalysisString(analysis: AnalysisResult | string): string {
+  if (typeof analysis === "string") {
+    return analysis.trim().replace(/\s+/g, " ");
+  }
+  return JSON.stringify({
+    original_request: analysis.original_request.trim().replace(/\s+/g, " "),
+    project_type: analysis.project_type.trim(),
+    confirmed_requirements: analysis.confirmed_requirements.map((r) => ({
+      id: r.id,
+      requirement: r.requirement,
+      evidence_quote: r.evidence_quote,
+    })),
+    unclear_statements: analysis.unclear_statements.map((u) => ({
+      id: u.id,
+      phrase: u.phrase,
+      clarification_required: u.clarification_required,
+    })),
+    missing_information: analysis.missing_information.map((m) => ({
+      id: m.id,
+      topic: m.topic,
+      impact: m.impact,
+    })),
+    pending_decisions: analysis.pending_decisions.map((p) => ({
+      id: p.id,
+      decision: p.decision,
+      owner: p.owner,
+    })),
+  });
+}
+
+/** Deterministic SHA-256 cache key of the analyzed requirement set. */
+export function buildWorkflowCacheKey(analysisOrText: AnalysisResult | string): string {
+  const digest = sha256Hex(canonicalAnalysisString(analysisOrText));
+  return `${STORAGE_PREFIX}${digest}`;
+}
+
+export function loadCachedWorkflowBundle(
+  analysisOrText: AnalysisResult | string
+): StoredWorkflowBundle | null {
   try {
-    const key = buildWorkflowCacheKey(originalRequest);
+    const key = buildWorkflowCacheKey(analysisOrText);
     const raw = window.localStorage.getItem(key);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as StoredWorkflowBundle;
-    if (!parsed || !Array.isArray(parsed.workflows)) return null;
+    if (!parsed || !Array.isArray(parsed.workflows) || parsed.workflows.length === 0) {
+      return null;
+    }
     return parsed;
   } catch {
     return null;
@@ -32,24 +144,50 @@ export function loadCachedWorkflowBundle(originalRequest: string): StoredWorkflo
 }
 
 export function saveWorkflowBundle(
-  originalRequest: string,
+  analysisOrText: AnalysisResult | string,
   bundle: StoredWorkflowBundle
-): boolean {
+): void {
   try {
-    const key = buildWorkflowCacheKey(originalRequest);
+    const key = buildWorkflowCacheKey(analysisOrText);
     window.localStorage.setItem(key, JSON.stringify({ ...bundle, cacheKey: key }));
-    return true;
   } catch {
-    return false;
+    // Ignore storage quota or private browsing errors gracefully.
   }
 }
 
-export function clearCachedWorkflowBundle(originalRequest: string): void {
+export function clearCachedWorkflowBundle(analysisOrText: AnalysisResult | string): void {
   try {
-    if (!originalRequest.trim()) return;
-    window.localStorage.removeItem(buildWorkflowCacheKey(originalRequest));
+    window.localStorage.removeItem(buildWorkflowCacheKey(analysisOrText));
   } catch {
-    // Ignore storage unavailability
+    // Ignore storage errors gracefully.
+  }
+}
+
+export function saveWorkspaceSnapshot(snapshot: SavedWorkspaceSnapshot): void {
+  try {
+    window.localStorage.setItem(SAVED_WORKSPACE_KEY, JSON.stringify(snapshot));
+  } catch {
+    // Ignore storage quota errors gracefully.
+  }
+}
+
+export function loadSavedWorkspaceSnapshot(): SavedWorkspaceSnapshot | null {
+  try {
+    const raw = window.localStorage.getItem(SAVED_WORKSPACE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as SavedWorkspaceSnapshot;
+    if (!parsed?.analysis?.original_request || !parsed.brief) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function clearSavedWorkspaceSnapshot(): void {
+  try {
+    window.localStorage.removeItem(SAVED_WORKSPACE_KEY);
+  } catch {
+    // Ignore storage errors gracefully.
   }
 }
 
@@ -57,121 +195,68 @@ export function getNodeDimensions(node: Pick<WorkflowNodeItem, "type">): {
   width: number;
   height: number;
 } {
-  if (node.type === "decision") return { width: 224, height: 148 };
-  if (node.type === "start" || node.type === "end") return { width: 216, height: 84 };
-  return { width: 236, height: 112 };
+  if (node.type === "start" || node.type === "end") {
+    return { width: 224, height: 86 };
+  }
+  if (node.type === "decision") {
+    return { width: 236, height: 152 };
+  }
+  return { width: 240, height: 96 };
 }
 
-/**
- * Compute deterministic hierarchical (top-to-bottom) positions for nodes,
- * offsetting `no` / side branches horizontally so decision flows remain legible.
- */
+/** Compute non-overlapping layered coordinates via @dagrejs/dagre. */
 export function computeWorkflowLayout(
   nodes: WorkflowNodeItem[],
   edges: WorkflowEdgeItem[],
-  preserveExistingPositions = false
+  preserveExistingPositions = true
 ): WorkflowNodeItem[] {
   if (nodes.length === 0) return [];
 
-  const outgoing = new Map<string, WorkflowEdgeItem[]>();
-  const inDegree = new Map<string, number>();
-  for (const n of nodes) {
-    outgoing.set(n.id, []);
-    inDegree.set(n.id, 0);
+  const allHavePositions =
+    preserveExistingPositions &&
+    nodes.every(
+      (n) =>
+        n.position &&
+        typeof n.position.x === "number" &&
+        typeof n.position.y === "number"
+    );
+  if (allHavePositions) {
+    return nodes;
   }
-  for (const e of edges) {
-    if (outgoing.has(e.source) && inDegree.has(e.target)) {
-      outgoing.get(e.source)!.push(e);
-      inDegree.set(e.target, (inDegree.get(e.target) ?? 0) + 1);
-    }
-  }
 
-  const levelMap = new Map<string, number>();
-  const laneMap = new Map<string, number>();
-  const visited = new Set<string>();
-  const onStack = new Set<string>();
-
-  const roots = nodes.filter((n) => (inDegree.get(n.id) ?? 0) === 0 || n.type === "start");
-  const startList = roots.length > 0 ? roots.map((r) => r.id) : [nodes[0].id];
-
-  // Longest-path DFS layering (skipping cycles) so parent dependencies sit strictly above targets.
-  const assignDepth = (id: string, depth: number, lane: number) => {
-    const prevDepth = levelMap.get(id);
-    if (prevDepth !== undefined && depth <= prevDepth && visited.has(id)) {
-      return;
-    }
-    visited.add(id);
-    onStack.add(id);
-    levelMap.set(id, depth);
-    if (!laneMap.has(id) || lane > (laneMap.get(id) ?? 0)) {
-      laneMap.set(id, lane);
-    }
-
-    const outs = outgoing.get(id) ?? [];
-    outs.forEach((edge, idx) => {
-      if (onStack.has(edge.target)) return; // Skip cycle back-edge cleanly
-      let nextLane = lane;
-      if (edge.branch === "no" || (outs.length > 1 && idx > 0)) {
-        nextLane = lane + idx + (edge.branch === "no" ? 1 : 0);
-      }
-      assignDepth(edge.target, depth + 1, nextLane);
-    });
-
-    onStack.delete(id);
-  };
-
-  startList.forEach((id, idx) => {
-    assignDepth(id, 0, idx);
+  const graph = new dagre.graphlib.Graph();
+  graph.setGraph({
+    rankdir: "TB",
+    nodesep: 68,
+    ranksep: 88,
+    edgesep: 32,
+    marginx: 32,
+    marginy: 32,
   });
+  graph.setDefaultEdgeLabel(() => ({}));
 
-  // Place disconnected custom/remaining nodes at the bottom/side cleanly.
-  let maxLevel = 0;
-  for (const lvl of levelMap.values()) {
-    if (lvl > maxLevel) maxLevel = lvl;
+  const nodeIds = new Set(nodes.map((n) => n.id));
+  for (const node of nodes) {
+    const dims = getNodeDimensions(node);
+    graph.setNode(node.id, { width: dims.width, height: dims.height });
   }
-  let orphanIdx = 0;
-  for (const n of nodes) {
-    if (!visited.has(n.id)) {
-      levelMap.set(n.id, maxLevel + 1);
-      laneMap.set(n.id, orphanIdx++);
+
+  for (const edge of edges) {
+    if (nodeIds.has(edge.source) && nodeIds.has(edge.target) && edge.source !== edge.target) {
+      graph.setEdge(edge.source, edge.target);
     }
   }
 
-  // Resolve same-(level, lane) collisions cleanly.
-  const rows = new Map<number, WorkflowNodeItem[]>();
-  for (const n of nodes) {
-    const lvl = levelMap.get(n.id) ?? 0;
-    const list = rows.get(lvl) ?? [];
-    list.push(n);
-    rows.set(lvl, list);
-  }
-
-  const X_SPACING = 360;
-  const Y_SPACING = 220;
-  const computedPos = new Map<string, WorkflowPosition>();
-
-  for (const [lvl, rowNodes] of rows.entries()) {
-    rowNodes.sort((a, b) => (laneMap.get(a.id) ?? 0) - (laneMap.get(b.id) ?? 0));
-    const totalSpan = (rowNodes.length - 1) * X_SPACING;
-    const startX = -totalSpan / 2;
-    rowNodes.forEach((node, idx) => {
-      const dims = getNodeDimensions(node);
-      computedPos.set(node.id, {
-        x: Math.round(startX + idx * X_SPACING - dims.width / 2 + 320),
-        y: Math.round(48 + lvl * Y_SPACING),
-      });
-    });
-  }
+  dagre.layout(graph);
 
   return nodes.map((node) => {
-    const keepPos =
-      preserveExistingPositions &&
-      node.position &&
-      Number.isFinite(node.position.x) &&
-      Number.isFinite(node.position.y);
+    const dims = getNodeDimensions(node);
+    const positioned = graph.node(node.id);
+    const x = positioned ? Math.round(positioned.x - dims.width / 2) : 60;
+    const y = positioned ? Math.round(positioned.y - dims.height / 2) : 40;
     return {
       ...node,
-      position: keepPos ? node.position : computedPos.get(node.id),
+      position: { x, y },
     };
   });
 }
@@ -180,84 +265,82 @@ export function deriveNodeDependencies(
   nodes: WorkflowNodeItem[],
   edges: WorkflowEdgeItem[]
 ): WorkflowNodeItem[] {
-  const titleById = new Map(nodes.map((n) => [n.id, n.title]));
-  const incomingById = new Map<string, string[]>();
-  for (const n of nodes) incomingById.set(n.id, []);
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const incoming = new Map<string, string[]>();
+  for (const n of nodes) incoming.set(n.id, []);
 
   for (const e of edges) {
-    const srcTitle = titleById.get(e.source);
-    if (srcTitle && incomingById.has(e.target)) {
-      const list = incomingById.get(e.target)!;
-      if (!list.includes(srcTitle)) list.push(srcTitle);
+    const src = byId.get(e.source);
+    if (!src) continue;
+    const list = incoming.get(e.target);
+    if (list && !list.includes(src.title)) {
+      list.push(src.title);
     }
   }
+
   return nodes.map((n) => ({
     ...n,
-    dependencies: incomingById.get(n.id) ?? [],
+    dependencies: incoming.get(n.id) ?? [],
   }));
 }
 
-/**
- * Merge newly regenerated workflow with existing manually edited / custom nodes
- * and user-added edges, preserving custom work without discarding fresh updates.
- */
+/** Merge regenerated workflows while preserving user-added nodes (`source === "user"`) and edited nodes with stable IDs. */
 export function mergeRegeneratedWorkflow(
   existing: WorkflowDefinition | undefined,
   regenerated: WorkflowDefinition
 ): WorkflowDefinition {
-  if (!existing) {
-    const laidOut = computeWorkflowLayout(regenerated.nodes, regenerated.edges, false);
-    return {
-      ...regenerated,
-      nodes: deriveNodeDependencies(laidOut, regenerated.edges),
-    };
-  }
+  if (!existing) return regenerated;
 
-  const existingById = new Map(existing.nodes.map((n) => [n.id, n]));
-  const mergedNodes: WorkflowNodeItem[] = regenerated.nodes.map((freshNode) => {
-    const prev = existingById.get(freshNode.id);
-    if (prev && prev.userEdited) {
+  const prevById = new Map(existing.nodes.map((n) => [n.id, n]));
+  const userAddedNodes = existing.nodes.filter(
+    (n) => n.source === "user" || n.isCustom
+  );
+  const regenIds = new Set(regenerated.nodes.map((n) => n.id));
+
+  const mergedRegenNodes = regenerated.nodes.map((node) => {
+    const prev = prevById.get(node.id);
+    if (prev && prev.userEdited && prev.source !== "user" && !prev.isCustom) {
       return {
-        ...freshNode,
+        ...node,
         title: prev.title,
         description: prev.description,
-        status: prev.status,
-        type: prev.type,
-        requirement_refs: prev.requirement_refs,
-        evidence_refs: prev.evidence_refs,
-        position: prev.position,
+        position: prev.position ?? node.position,
         userEdited: true,
       };
     }
-    return prev?.position ? { ...freshNode, position: prev.position } : freshNode;
+    if (prev?.position && !node.position) {
+      return { ...node, position: prev.position };
+    }
+    return node;
   });
 
-  const mergedIds = new Set(mergedNodes.map((n) => n.id));
-  for (const oldNode of existing.nodes) {
-    if ((oldNode.isCustom || oldNode.userEdited) && !mergedIds.has(oldNode.id)) {
-      mergedNodes.push(oldNode);
-      mergedIds.add(oldNode.id);
-    }
-  }
+  const combinedNodes: WorkflowNodeItem[] = [
+    ...mergedRegenNodes,
+    ...userAddedNodes.filter((n) => !regenIds.has(n.id)),
+  ];
+
+  const validNodeIds = new Set(combinedNodes.map((n) => n.id));
+  const userIds = new Set(userAddedNodes.map((n) => n.id));
 
   const mergedEdges: WorkflowEdgeItem[] = [...regenerated.edges];
-  const edgeKeys = new Set(
+  const seenEdgeKey = new Set(
     mergedEdges.map((e) => `${e.source}->${e.target}:${e.label.toLowerCase()}`)
   );
-  for (const oldEdge of existing.edges) {
-    if (oldEdge.userEdited && mergedIds.has(oldEdge.source) && mergedIds.has(oldEdge.target)) {
-      const key = `${oldEdge.source}->${oldEdge.target}:${oldEdge.label.toLowerCase()}`;
-      if (!edgeKeys.has(key)) {
-        mergedEdges.push(oldEdge);
-        edgeKeys.add(key);
-      }
+
+  for (const e of existing.edges) {
+    const touchesUserNode = userIds.has(e.source) || userIds.has(e.target);
+    if (!touchesUserNode && !e.userEdited) continue;
+    if (!validNodeIds.has(e.source) || !validNodeIds.has(e.target)) continue;
+    const key = `${e.source}->${e.target}:${e.label.toLowerCase()}`;
+    if (!seenEdgeKey.has(key)) {
+      seenEdgeKey.add(key);
+      mergedEdges.push(e);
     }
   }
 
-  const laidOut = computeWorkflowLayout(mergedNodes, mergedEdges, true);
   return {
     ...regenerated,
-    nodes: deriveNodeDependencies(laidOut, mergedEdges),
+    nodes: deriveNodeDependencies(combinedNodes, mergedEdges),
     edges: mergedEdges,
   };
 }

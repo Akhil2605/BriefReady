@@ -7,6 +7,8 @@ export type WorkflowCategoryId =
 
 export type WorkflowNodeType = "start" | "process" | "decision" | "end";
 
+export type WorkflowNodeSource = "ai" | "fallback" | "user";
+
 export type WorkflowNodeStatus =
   | "confirmed"
   | "unclear"
@@ -34,6 +36,7 @@ export interface WorkflowNodeItem {
   title: string;
   description: string;
   status: WorkflowNodeStatus;
+  source?: WorkflowNodeSource;
   requirement_refs: string[];
   evidence_refs: string[];
   dependencies: string[];

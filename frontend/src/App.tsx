@@ -50,10 +50,13 @@ import {
 import {
   buildWorkflowCacheKey,
   clearCachedWorkflowBundle,
+  clearSavedWorkspaceSnapshot,
   computeWorkflowLayout,
   loadCachedWorkflowBundle,
+  loadSavedWorkspaceSnapshot,
   mergeRegeneratedWorkflow,
   saveWorkflowBundle,
+  saveWorkspaceSnapshot,
 } from "./utils/workflowLayout";
 
 type WorkspaceTab = "all" | "findings" | "workflow" | "brief" | "deliverables" | "questions";
@@ -96,6 +99,20 @@ export function App() {
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const resultsRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const savedSnap = loadSavedWorkspaceSnapshot();
+    if (!savedSnap) return;
+    setAnalysis(savedSnap.analysis);
+    setBrief(savedSnap.brief);
+    setDeliverables(savedSnap.deliverables);
+    setQuestions(savedSnap.questions);
+    const cachedWf = loadCachedWorkflowBundle(savedSnap.analysis);
+    setWorkflowBundle(cachedWf);
+    if (cachedWf?.workflows[0]) {
+      setActiveWorkflowCategory(cachedWf.workflows[0].category);
+    }
+  }, []);
 
   const pushToast = useCallback((message: string) => {
     const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -156,7 +173,7 @@ export function App() {
       setReplyErrorFallbackAvailable(false);
       setReplyEvaluation(null);
       setAcceptedReplyIds(new Set());
-      const cachedWf = loadCachedWorkflowBundle(result.original_request);
+      const cachedWf = loadCachedWorkflowBundle(result);
       setWorkflowBundle(cachedWf);
       if (cachedWf?.workflows[0]) {
         setActiveWorkflowCategory(cachedWf.workflows[0].category);
@@ -250,9 +267,7 @@ export function App() {
 
   const resetWorkspace = () => {
     setConfirmClearOpen(false);
-    if (analysis?.original_request) {
-      clearCachedWorkflowBundle(analysis.original_request);
-    }
+    clearSavedWorkspaceSnapshot();
     setRequestText("");
     setAnalysis(null);
     setPartialFindings(null);
@@ -283,7 +298,7 @@ export function App() {
 
       if (!forceRegenerate) {
         if (workflowBundle && workflowBundle.workflows.length > 0) return;
-        const cached = loadCachedWorkflowBundle(analysis.original_request);
+        const cached = loadCachedWorkflowBundle(analysis);
         if (cached && cached.workflows.length > 0) {
           setWorkflowBundle(cached);
           setActiveWorkflowCategory(cached.workflows[0].category);
@@ -314,7 +329,7 @@ export function App() {
         });
 
         const nextBundle: StoredWorkflowBundle = {
-          cacheKey: buildWorkflowCacheKey(analysis.original_request),
+          cacheKey: buildWorkflowCacheKey(analysis),
           savedAt: new Date().toISOString(),
           engine: resp.engine,
           model: resp.model,
@@ -324,7 +339,7 @@ export function App() {
         };
         setWorkflowBundle(nextBundle);
         setWorkflowDirty(false);
-        saveWorkflowBundle(analysis.original_request, nextBundle);
+        saveWorkflowBundle(analysis, nextBundle);
 
         if (
           !mergedWorkflows.some((w) => w.category === activeWorkflowCategory) &&
@@ -357,25 +372,14 @@ export function App() {
   );
 
   useEffect(() => {
-    if (
-      activeTab === "workflow" &&
-      analysis &&
-      brief &&
-      !workflowBundle &&
-      !isGeneratingWorkflow &&
-      !workflowError
-    ) {
-      void ensureWorkflowsLoaded(false);
+    if (activeTab === "workflow" && analysis && !workflowBundle) {
+      const cached = loadCachedWorkflowBundle(analysis);
+      if (cached && cached.workflows.length > 0) {
+        setWorkflowBundle(cached);
+        setActiveWorkflowCategory(cached.workflows[0].category);
+      }
     }
-  }, [
-    activeTab,
-    analysis,
-    brief,
-    workflowBundle,
-    isGeneratingWorkflow,
-    workflowError,
-    ensureWorkflowsLoaded,
-  ]);
+  }, [activeTab, analysis, workflowBundle]);
 
   const handleUpdateWorkflow = useCallback(
     (updated: WorkflowDefinition) => {
@@ -394,22 +398,72 @@ export function App() {
   );
 
   const handleSaveWorkflows = useCallback(() => {
-    if (!analysis || !workflowBundle) return;
+    if (!analysis || !brief || !workflowBundle) return;
     const saved: StoredWorkflowBundle = {
       ...workflowBundle,
+      cacheKey: buildWorkflowCacheKey(analysis),
       savedAt: new Date().toISOString(),
     };
     setWorkflowBundle(saved);
     setWorkflowDirty(false);
-    saveWorkflowBundle(analysis.original_request, saved);
-    pushToast("Workflow changes saved");
-  }, [analysis, pushToast, workflowBundle]);
+    saveWorkflowBundle(analysis, saved);
+    saveWorkspaceSnapshot({
+      cacheKey: saved.cacheKey,
+      savedAt: saved.savedAt,
+      analysis,
+      brief,
+      deliverables,
+      questions,
+    });
+    pushToast("Workflow changes saved to browser storage");
+  }, [analysis, brief, deliverables, pushToast, questions, workflowBundle]);
 
-  const handleSelectQuote = (quote: string) => {
-    setActiveEvidenceItemId(null);
-    setActiveQuote((prev) =>
-      prev && prev.toLowerCase() === quote.toLowerCase() ? null : quote
-    );
+  const handleDeleteSavedWorkflows = useCallback(() => {
+    if (analysis) {
+      clearCachedWorkflowBundle(analysis);
+    }
+    clearSavedWorkspaceSnapshot();
+    setWorkflowBundle(null);
+    setWorkflowDirty(false);
+    setWorkflowError(null);
+    pushToast("Saved workflow deleted from browser storage");
+  }, [analysis, pushToast]);
+
+  const analysisItemsById = useMemo(() => {
+    const map: Record<string, { label: string; status: WorkflowNodeStatus; quote?: string }> = {};
+    if (!analysis) return map;
+    for (const item of analysis.confirmed_requirements) {
+      map[item.id] = {
+        label: item.requirement,
+        status: item.evidence_verified === false ? "assumed" : "confirmed",
+        quote: item.evidence_verified === false ? undefined : item.evidence_quote,
+      };
+    }
+    for (const item of analysis.unclear_statements) {
+      map[item.id] = {
+        label: `${item.phrase}: ${item.clarification_required}`,
+        status: "unclear",
+        quote: item.phrase,
+      };
+    }
+    for (const item of analysis.missing_information) {
+      map[item.id] = {
+        label: `${item.topic}: ${item.why_needed}`,
+        status: "missing",
+      };
+    }
+    for (const item of analysis.pending_decisions) {
+      map[item.id] = {
+        label: item.decision,
+        status: "assumed",
+      };
+    }
+    return map;
+  }, [analysis]);
+
+  const handleSelectQuote = (quote: string, itemId?: string) => {
+    setActiveEvidenceItemId(itemId ?? null);
+    setActiveQuote(quote);
     setEvidenceScrollKey((k) => k + 1);
   };
 
@@ -588,10 +642,18 @@ export function App() {
         replyQuote: p.reply_quote,
       }));
       setWorkflowBundle((prev) => {
-        const targetBundle = prev ?? loadCachedWorkflowBundle(analysis.original_request);
-        const updated = propagateStatusToWorkflowBundle(targetBundle, wfChanges);
+        const targetBundle = prev ?? loadCachedWorkflowBundle(analysis);
+        const itemStatuses: Record<string, WorkflowNodeStatus> = {};
+        for (const [k, v] of Object.entries(analysisItemsById)) {
+          itemStatuses[k] = v.status;
+        }
+        const updated = propagateStatusToWorkflowBundle(
+          targetBundle,
+          wfChanges,
+          itemStatuses
+        );
         if (updated) {
-          saveWorkflowBundle(analysis.original_request, updated);
+          saveWorkflowBundle(analysis, updated);
         }
         return updated;
       });
@@ -890,10 +952,13 @@ export function App() {
                     onSelectCategory={setActiveWorkflowCategory}
                     onUpdateWorkflow={handleUpdateWorkflow}
                     onSaveWorkflows={handleSaveWorkflows}
+                    onDeleteSavedWorkflows={handleDeleteSavedWorkflows}
+                    onGenerateWorkflows={() => void ensureWorkflowsLoaded(false)}
                     onRegenerateWorkflows={() => void ensureWorkflowsLoaded(true)}
                     onRunFallbackWorkflows={() => void ensureWorkflowsLoaded(true, true)}
                     onNotify={pushToast}
                     onSelectEvidenceQuote={handleSelectQuote}
+                    analysisItemsById={analysisItemsById}
                     isGenerating={isGeneratingWorkflow}
                     errorMessage={workflowError}
                     engine={workflowBundle?.engine ?? null}

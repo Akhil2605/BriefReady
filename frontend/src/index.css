@@ -649,14 +649,46 @@
 .br-wf-inspector {
   border-radius: var(--radius-lg);
   border: 1px solid var(--color-border);
-  background-color: var(--color-glass-surface);
-  backdrop-filter: blur(8px);
+  background-color: var(--pure-white);
+}
+
+.br-wf-sheet-backdrop {
+  display: contents;
+}
+
+@media (max-width: 767px) {
+  .br-wf-sheet-backdrop[data-sheet-open="true"] {
+    position: fixed;
+    inset: 0;
+    z-index: 60;
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    background-color: var(--color-backdrop);
+  }
+
+  .br-wf-sheet-backdrop[data-sheet-open="false"] .br-wf-inspector-mobile-toggle {
+    display: block;
+  }
+
+  .br-wf-sheet-backdrop[data-sheet-open="true"] .br-wf-inspector {
+    inline-size: 100%;
+    max-block-size: 76svh;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    border-radius: var(--radius-xl) var(--radius-xl) 0 0;
+    background-color: var(--pure-white);
+    box-shadow: var(--shadow-md);
+    transform: translateY(0);
+    transition-property: transform, opacity;
+    transition-duration: var(--duration-fast);
+    transition-timing-function: var(--ease-out);
+  }
 }
 
 .br-wf-node {
   border: 1.5px solid var(--color-border);
-  background-color: var(--color-glass-surface);
-  backdrop-filter: blur(8px);
+  background-color: var(--pure-white);
   box-shadow: var(--shadow-node);
   padding: var(--space-3);
   transition-property: border-color, opacity, transform;
@@ -665,21 +697,22 @@
 }
 
 .br-wf-node-terminal {
-  inline-size: 216px;
-  min-block-size: 72px;
+  inline-size: 224px;
+  min-block-size: 86px;
   border-radius: 9999px;
   padding-inline: var(--space-4);
 }
 
 .br-wf-node-process {
-  inline-size: 236px;
+  inline-size: 240px;
+  min-block-size: 96px;
   border-radius: var(--radius-lg);
 }
 
 .br-wf-node-decision {
   position: relative;
-  inline-size: 224px;
-  block-size: 148px;
+  inline-size: 236px;
+  block-size: 152px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -730,7 +763,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .br-wf-node {
+  .br-wf-node,
+  .br-wf-sheet-backdrop[data-sheet-open="true"] .br-wf-inspector {
     transition: none;
   }
 }

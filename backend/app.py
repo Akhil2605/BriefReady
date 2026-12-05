@@ -32,7 +32,11 @@ from backend.schemas import (
     WorkflowGenerationResponse,
 )
 from backend.validator import _sanitize_brief, verify_reply_proposals
-from backend.workflow_engine import build_fallback_workflows, detect_supported_categories
+from backend.workflow_engine import (
+    WorkflowValidationError,
+    build_fallback_workflows,
+    detect_supported_categories,
+)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger("briefready.api")
@@ -336,6 +340,19 @@ def create_app(
         try:
             resp = service.generate_workflows(parsed_req)
             return jsonify(resp.model_dump()), 200
+        except WorkflowValidationError as exc:
+            logger.warning("Generated workflow failed validation: %s", exc)
+            return (
+                jsonify(
+                    {
+                        "error": "WORKFLOW_VALIDATION_FAILED",
+                        "message": str(exc),
+                        "fallback_available": True,
+                        "retryable": True,
+                    }
+                ),
+                422,
+            )
         except GeminiServiceError as exc:
             logger.warning("Gemini workflow generation failed (%s)", exc.code)
             return (

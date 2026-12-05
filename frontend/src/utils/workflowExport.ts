@@ -94,14 +94,25 @@ function wrapLines(text: string, maxChars: number, maxLines: number): string[] {
 
 function statusColors(
   status: WorkflowNodeStatus,
-  palette: PaletteTokens
-): { bg: string; ink: string; border: string; label: string } {
+  palette: PaletteTokens,
+  isUser = false
+): { bg: string; ink: string; border: string; label: string; dashed: boolean } {
+  if (isUser) {
+    return {
+      bg: palette.lavender,
+      ink: palette.primaryIndigo,
+      border: palette.electricIndigo,
+      label: "User added",
+      dashed: status === "unclear" || status === "missing" || status === "assumed" || status === "pending",
+    };
+  }
   if (status === "confirmed") {
     return {
       bg: palette.confirmedBg,
       ink: palette.confirmedInk,
       border: palette.confirmedBorder,
       label: "Confirmed",
+      dashed: false,
     };
   }
   if (status === "unclear") {
@@ -110,6 +121,7 @@ function statusColors(
       ink: palette.unclearInk,
       border: palette.unclearBorder,
       label: "Unclear",
+      dashed: true,
     };
   }
   if (status === "missing") {
@@ -118,13 +130,15 @@ function statusColors(
       ink: palette.missingInk,
       border: palette.missingBorder,
       label: "Missing",
+      dashed: true,
     };
   }
   return {
     bg: palette.lavender,
     ink: palette.primaryIndigo,
     border: status === "custom" ? palette.electricIndigo : palette.softViolet,
-    label: status === "custom" ? "Edited" : "Assumed",
+    label: status === "custom" ? "User added" : "Assumed",
+    dashed: status !== "custom",
   };
 }
 
@@ -250,7 +264,14 @@ export function buildWorkflowSvgMarkup(workflow: WorkflowDefinition): {
     if (!r) continue;
     const nx = r.x + offsetX;
     const ny = r.y + offsetY;
-    const st = statusColors(node.status, palette);
+    const isUser = node.source === "user" || Boolean(node.isCustom);
+    const st = statusColors(node.status, palette, isUser);
+    const dashAttr = st.dashed ? ` stroke-dasharray="6 4"` : "";
+    const missingBadgeSvg =
+      node.status === "missing"
+        ? `<circle cx="${nx + r.w - 16}" cy="${ny + 18}" r="7" fill="${palette.missingInk}" />` +
+          `<text x="${nx + r.w - 16}" y="${ny + 22}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="10" font-weight="700" fill="${palette.pureWhite}">?</text>`
+        : "";
 
     if (node.type === "decision") {
       const cx = nx + r.w / 2;
@@ -263,13 +284,19 @@ export function buildWorkflowSvgMarkup(workflow: WorkflowDefinition): {
             `<tspan x="${cx}" dy="${idx === 0 ? 0 : 14}">${escapeXml(line)}</tspan>`
         )
         .join("");
+      const decMissingSvg =
+        node.status === "missing"
+          ? `<circle cx="${cx + 46}" cy="${ny + 37}" r="7" fill="${palette.missingInk}" />` +
+            `<text x="${cx + 46}" y="${ny + 41}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="10" font-weight="700" fill="${palette.pureWhite}">?</text>`
+          : "";
 
       nodeSvg.push(
         `<g>` +
-          `<polygon points="${pts}" fill="${palette.pureWhite}" stroke="${palette.softViolet}" stroke-width="2" />` +
-          `<rect x="${cx - 34}" y="${ny + 28}" width="68" height="18" rx="4" fill="${st.bg}" />` +
+          `<polygon points="${pts}" fill="${palette.pureWhite}" stroke="${st.border}" stroke-width="2"${dashAttr} />` +
+          `<rect x="${cx - 38}" y="${ny + 28}" width="76" height="18" rx="4" fill="${st.bg}" />` +
           `<text x="${cx}" y="${ny + 41}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="10" font-weight="600" fill="${st.ink}">${escapeXml(st.label)}</text>` +
-          `<text x="${cx}" y="${cy + 4}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12" font-weight="600" fill="${palette.darkText}">${lineSvg}</text>` +
+          decMissingSvg +
+          `<text x="${cx}" y="${cy + 5}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12" font-weight="600" fill="${palette.darkText}">${lineSvg}</text>` +
           `</g>`
       );
       continue;
@@ -277,37 +304,36 @@ export function buildWorkflowSvgMarkup(workflow: WorkflowDefinition): {
 
     if (node.type === "start" || node.type === "end") {
       const titleLines = wrapLines(node.title, 24, 2);
+      const termLinesSvg = titleLines
+        .map(
+          (line, idx) =>
+            `<tspan x="${nx + r.w / 2}" dy="${idx === 0 ? 0 : 14}">${escapeXml(line)}</tspan>`
+        )
+        .join("");
       nodeSvg.push(
         `<g>` +
-          `<rect x="${nx}" y="${ny}" width="${r.w}" height="${r.h}" rx="42" fill="${palette.pureWhite}" stroke="${palette.royalIndigo}" stroke-width="2" />` +
-          `<text x="${nx + r.w / 2}" y="${ny + 34}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12" font-weight="700" fill="${palette.darkText}">${escapeXml(titleLines[0] ?? node.title)}</text>` +
-          `<text x="${nx + r.w / 2}" y="${ny + 54}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11" font-weight="500" fill="${st.ink}">${escapeXml(st.label)}</text>` +
+          `<rect x="${nx}" y="${ny}" width="${r.w}" height="${r.h}" rx="42" fill="${palette.pureWhite}" stroke="${st.border}" stroke-width="2"${dashAttr} />` +
+          `<text x="${nx + r.w / 2}" y="${ny + 23}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="10.5" font-weight="600" fill="${st.ink}">${escapeXml(st.label)}</text>` +
+          `<text x="${nx + r.w / 2}" y="${ny + 42}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12" font-weight="700" fill="${palette.darkText}">${termLinesSvg}</text>` +
+          missingBadgeSvg +
           `</g>`
       );
       continue;
     }
 
-    // Rectangular process node
-    const titleLines = wrapLines(node.title, 28, 2);
-    const descLines = wrapLines(node.description, 32, 2);
+    // Rectangular process node (status + 2-line wrapped title only)
+    const titleLines = wrapLines(node.title, 26, 2);
     nodeSvg.push(
       `<g>` +
-        `<rect x="${nx}" y="${ny}" width="${r.w}" height="${r.h}" rx="12" fill="${palette.pureWhite}" stroke="${st.border}" stroke-width="1.75" />` +
-        `<rect x="${nx + 12}" y="${ny + 10}" width="68" height="18" rx="4" fill="${st.bg}" />` +
-        `<text x="${nx + 46}" y="${ny + 23}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="10" font-weight="600" fill="${st.ink}">${escapeXml(st.label)}</text>` +
-        `<text x="${nx + 12}" y="${ny + 44}" font-family="system-ui, sans-serif" font-size="12" font-weight="700" fill="${palette.darkText}">` +
+        `<rect x="${nx}" y="${ny}" width="${r.w}" height="${r.h}" rx="12" fill="${palette.pureWhite}" stroke="${st.border}" stroke-width="1.85"${dashAttr} />` +
+        `<rect x="${nx + 12}" y="${ny + 10}" width="76" height="18" rx="4" fill="${st.bg}" />` +
+        `<text x="${nx + 50}" y="${ny + 23}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="10" font-weight="600" fill="${st.ink}">${escapeXml(st.label)}</text>` +
+        missingBadgeSvg +
+        `<text x="${nx + 12}" y="${ny + 48}" font-family="system-ui, sans-serif" font-size="12" font-weight="700" fill="${palette.darkText}">` +
         titleLines
           .map(
             (line, i) =>
-              `<tspan x="${nx + 12}" dy="${i === 0 ? 0 : 14}">${escapeXml(line)}</tspan>`
-          )
-          .join("") +
-        `</text>` +
-        `<text x="${nx + 12}" y="${ny + 78}" font-family="system-ui, sans-serif" font-size="10.5" fill="${palette.inkMuted}">` +
-        descLines
-          .map(
-            (line, i) =>
-              `<tspan x="${nx + 12}" dy="${i === 0 ? 0 : 13}">${escapeXml(line)}</tspan>`
+              `<tspan x="${nx + 12}" dy="${i === 0 ? 0 : 15}">${escapeXml(line)}</tspan>`
           )
           .join("") +
         `</text>` +
@@ -323,7 +349,7 @@ export function buildWorkflowSvgMarkup(workflow: WorkflowDefinition): {
     `<marker id="wf-arrow-yes" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="${palette.confirmedInk}"/></marker>` +
     `<marker id="wf-arrow-no" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="${palette.unclearInk}"/></marker>` +
     `</defs>` +
-    `<rect width="${width}" height="${height}" fill="${palette.iceWhite}" />` +
+    `<rect width="${width}" height="${height}" fill="${palette.pureWhite}" />` +
     `<rect x="0" y="0" width="${width}" height="74" fill="${palette.primaryIndigo}" />` +
     `<text x="${PADDING}" y="32" font-family="system-ui, sans-serif" font-size="18" font-weight="700" fill="${palette.pureWhite}">${escapeXml(workflow.title)}</text>` +
     `<text x="${PADDING}" y="54" font-family="system-ui, sans-serif" font-size="12" fill="${palette.lavender}">${escapeXml(workflow.description)}</text>` +
@@ -375,7 +401,10 @@ async function renderWorkflowCanvas(
       image.onerror = () => reject(new Error("Could not rasterize workflow SVG."));
       image.src = svgUrl;
     });
+    const palette = readPaletteTokens();
     ctx.scale(scale, scale);
+    ctx.fillStyle = palette.pureWhite;
+    ctx.fillRect(0, 0, width, height);
     ctx.drawImage(img, 0, 0, width, height);
     return { canvas, width, height };
   } finally {

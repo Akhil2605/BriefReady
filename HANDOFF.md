@@ -4,7 +4,8 @@
 
 BriefReady uses a single-service-capable React + Flask architecture:
 - During local development, Vite (`frontend/` on port `5173`) proxies `/api/*` to Flask (`backend/app.py` on port `5000`).
-- In production (and when `frontend/dist` is built locally), Flask directly serves `frontend/dist` alongside `/api/health`, `/api/analyze`, `/api/analyze/stream` (SSE), `/api/workflows/generate`, `/api/apply-reply`, and `/api/regenerate-section`. (Evidence-linked offset fields `start_offset`, `end_offset`, `evidence_verified`, `status`, and deterministic `readiness` score are included additively in `/api/analyze` and `/api/analyze/stream` responses.)
+- In production (and when `frontend/dist` is built locally), Flask directly serves `frontend/dist` alongside `/api/health`, `/api/analyze`, `/api/analyze/stream` (SSE), `/api/workflows/generate` (enforcing strict graph validation and returning HTTP `422 WORKFLOW_VALIDATION_FAILED` on invalid AI graphs), `/api/apply-reply`, and `/api/regenerate-section`. (Evidence-linked offset fields `start_offset`, `end_offset`, `evidence_verified`, `status`, and deterministic `readiness` score are included additively in `/api/analyze` and `/api/analyze/stream` responses.)
+- Workflow state, manual edits, `"User added"` nodes, and saved snapshots are stored strictly in browser `localStorage` keyed by SHA-256 of the analyzed scope (never persisted on the server) and cleared via `"Delete saved workflow"`.
 
 ---
 

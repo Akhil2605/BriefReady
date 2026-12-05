@@ -417,12 +417,16 @@ class WorkflowDecisionBranch(BaseModel):
     no_target: str = ""
 
 
+WorkflowNodeSource = Literal["ai", "fallback", "user"]
+
+
 class WorkflowNode(BaseModel):
     id: str
     type: WorkflowNodeType
     title: str
     description: str
-    status: WorkflowNodeStatus = "pending"
+    status: WorkflowNodeStatus = "assumed"
+    source: WorkflowNodeSource = "ai"
     requirement_refs: list[str] = Field(default_factory=list)
     evidence_refs: list[str] = Field(default_factory=list)
     dependencies: list[str] = Field(default_factory=list)
@@ -479,8 +483,10 @@ class SlimWorkflowNode(BaseModel):
     type: WorkflowNodeType
     title: str
     description: str
-    status: Literal["confirmed", "unclear", "missing", "pending"]
-    requirement_refs: list[str] = Field(default_factory=list)
+    requirement_refs: list[str] = Field(
+        default_factory=list,
+        description="IDs from confirmed_requirements, unclear_statements, missing_information, or pending_decisions.",
+    )
     evidence_refs: list[str] = Field(default_factory=list)
 
 

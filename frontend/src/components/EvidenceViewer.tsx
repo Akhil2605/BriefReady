@@ -53,7 +53,7 @@ export function buildEvidenceSegments(
     }
   }
 
-  if (rawRanges.length === 0 && activeQuote) {
+  if (!rawRanges.some((r) => r.active) && activeQuote) {
     const q = activeQuote.trim();
     const idx = q ? source.toLowerCase().indexOf(q.toLowerCase()) : -1;
     if (idx !== -1) {
