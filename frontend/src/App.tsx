@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, Copy, Info, Loader2, RotateCcw, Trash2 } from "lucide-react";
 import {
   ApiClientError,
@@ -12,6 +12,7 @@ import { ClarificationQuestions } from "./components/ClarificationQuestions";
 import { ClientReplyPanel } from "./components/ClientReplyPanel";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { DeliverablesChecklist } from "./components/DeliverablesChecklist";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { EvidenceViewer } from "./components/EvidenceViewer";
 import { Footer } from "./components/Footer";
 import { Header } from "./components/Header";
@@ -22,10 +23,7 @@ import { ReadinessScoreBar } from "./components/ReadinessScoreBar";
 import { RequestAnalyzer, SAMPLE_CLIENT_REQUEST } from "./components/RequestAnalyzer";
 import { TechnicalArchitectureSection } from "./components/TechnicalArchitectureSection";
 import { ToastRegion, type ToastItem } from "./components/ToastRegion";
-
-const WorkflowPanel = lazy(() =>
-  import("./components/WorkflowPanel").then((m) => ({ default: m.WorkflowPanel }))
-);
+import { WorkflowPanel } from "./components/WorkflowPanel";
 import type {
   AnalysisResult,
   ApplyReplyResponse,
@@ -602,6 +600,13 @@ export function App() {
     [analysis]
   );
 
+  const handleOpenScopeDiagrams = useCallback(() => {
+    setActiveTab("workflow");
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => void scrollToElementAndFocus("workflow-panel-section"))
+    );
+  }, []);
+
   const handleApplyReply = useCallback(
     async (useFallback = false) => {
       if (!analysis || isApplyingReply || !replyText.trim()) return;
@@ -1059,26 +1064,15 @@ export function App() {
                   onDownloadBriefPdf={handleDownloadBriefPdf}
                   onDownloadBriefDocx={handleDownloadBriefDocx}
                   onCopyHandoff={handleCopyCompleteBrief}
-                  onOpenScopeDiagrams={() => setActiveTab("workflow")}
+                  onOpenScopeDiagrams={handleOpenScopeDiagrams}
                 />
               </div>
             ) : activeTab === "workflow" ? (
-              <div className="space-y-6">
-                <Suspense
-                  fallback={
-                    <section className="br-panel p-6 flex items-center gap-3 text-sm">
-                      <Loader2
-                        size={18}
-                        strokeWidth={1.75}
-                        className="animate-spin"
-                        style={{ color: "var(--royal-indigo)" }}
-                        aria-hidden="true"
-                      />
-                      <span style={{ color: "var(--color-ink)" }}>
-                        Loading interactive workflow canvas…
-                      </span>
-                    </section>
-                  }
+              <div id="workflow-panel-section" className="space-y-6">
+                <ErrorBoundary
+                  title="Project Flow Diagrams encountered a display error"
+                  resetLabel="Reset Saved Diagrams & Retry"
+                  onReset={handleDeleteSavedWorkflows}
                 >
                   <WorkflowPanel
                     workflows={workflowBundle?.workflows ?? []}
@@ -1100,7 +1094,7 @@ export function App() {
                     hasUnsavedChanges={workflowDirty}
                     savedAt={workflowBundle?.savedAt ?? null}
                   />
-                </Suspense>
+                </ErrorBoundary>
 
                 {activeQuote && (
                   <EvidenceViewer
@@ -1227,7 +1221,7 @@ export function App() {
                   onDownloadBriefPdf={handleDownloadBriefPdf}
                   onDownloadBriefDocx={handleDownloadBriefDocx}
                   onCopyHandoff={handleCopyCompleteBrief}
-                  onOpenScopeDiagrams={() => setActiveTab("workflow")}
+                  onOpenScopeDiagrams={handleOpenScopeDiagrams}
                 />
               </div>
             )}

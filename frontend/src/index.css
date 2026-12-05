@@ -860,6 +860,18 @@ dialog.br-dialog::backdrop {
   }
 }
 
+#analyzer,
+#how-briefready-works,
+#findings-panel,
+#brief-panel,
+#deliverables-panel,
+#questions-panel,
+#reply-panel,
+#workflow-panel-section,
+#wf-stage-7-title {
+  scroll-margin-top: calc(var(--banner-height) + var(--space-4));
+}
+
 /* Visually hidden utility */
 .visually-hidden:where(:not(:focus-within, :active)) {
   position: absolute !important;

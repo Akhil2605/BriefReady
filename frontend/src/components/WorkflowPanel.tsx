@@ -951,13 +951,13 @@ function InnerWorkflowCanvas({
                 </div>
               </div>
 
-              {selectedNode.dependencies.length > 0 && (
+              {(selectedNode.dependencies ?? []).length > 0 && (
                 <div className="pt-2 br-row-divider">
                   <p className="text-xs font-medium mb-1" style={{ color: "var(--color-ink-secondary)" }}>
-                    Dependencies ({selectedNode.dependencies.length})
+                    Dependencies ({(selectedNode.dependencies ?? []).length})
                   </p>
                   <ul className="space-y-1 text-xs" style={{ color: "var(--color-ink-muted)" }}>
-                    {selectedNode.dependencies.map((dep) => (
+                    {(selectedNode.dependencies ?? []).map((dep) => (
                       <li key={dep}>{dep}</li>
                     ))}
                   </ul>
@@ -965,14 +965,16 @@ function InnerWorkflowCanvas({
               )}
 
               {(() => {
-                const linkedEntries = selectedNode.requirement_refs.map((refId) => ({
+                const reqRefs = selectedNode.requirement_refs ?? [];
+                const evRefs = selectedNode.evidence_refs ?? [];
+                const linkedEntries = reqRefs.map((refId) => ({
                   refId,
                   info: analysisItemsById?.[refId],
                 }));
                 const resolvedQuotes = Array.from(
                   new Set(
                     [
-                      ...selectedNode.evidence_refs,
+                      ...evRefs,
                       ...linkedEntries
                         .map((e) => e.info?.quote ?? "")
                         .filter((q) => Boolean(q)),
@@ -1288,10 +1290,16 @@ export function WorkflowPanel({
 }: WorkflowPanelProps) {
   const [showSkippedDetails, setShowSkippedDetails] = useState(false);
 
-  const supportedCategories = useMemo(
-    () => categories.filter((c) => c.supported),
-    [categories]
-  );
+  const supportedCategories = useMemo(() => {
+    const filtered = categories.filter((c) => c.supported);
+    if (filtered.length > 0) return filtered;
+    return workflows.map((w) => ({
+      category: w.category,
+      label: w.title || w.category,
+      supported: true,
+      reason: "",
+    }));
+  }, [categories, workflows]);
   const skippedCategories = useMemo(
     () => categories.filter((c) => !c.supported),
     [categories]

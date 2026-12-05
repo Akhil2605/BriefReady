@@ -474,6 +474,8 @@ def create_app(
             candidate = _FRONTEND_DIST / path
             if path and candidate.exists() and candidate.is_file():
                 return send_from_directory(_FRONTEND_DIST, path)
+            if path.startswith("assets/") or Path(path).suffix in {".js", ".mjs", ".css", ".map", ".svg", ".png", ".ico"}:
+                return jsonify({"error": "ASSET_NOT_FOUND", "message": "Requested static asset not found."}), 404
             index_file = _FRONTEND_DIST / "index.html"
             if index_file.exists():
                 return send_from_directory(_FRONTEND_DIST, "index.html")

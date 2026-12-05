@@ -126,6 +126,46 @@ export function buildWorkflowCacheKey(analysisOrText: AnalysisResult | string): 
   return `${STORAGE_PREFIX}${digest}`;
 }
 
+function normalizeWorkflowBundle(raw: StoredWorkflowBundle): StoredWorkflowBundle | null {
+  if (!raw || !Array.isArray(raw.workflows) || raw.workflows.length === 0) {
+    return null;
+  }
+  const normalizedWorkflows: WorkflowDefinition[] = raw.workflows
+    .filter((wf) => wf && Array.isArray(wf.nodes) && wf.nodes.length > 0)
+    .map((wf) => ({
+      ...wf,
+      title: wf.title || "Project Workflow",
+      description: wf.description || "",
+      nodes: wf.nodes.map((n) => ({
+        ...n,
+        title: n.title || "Step",
+        description: n.description || "",
+        status: n.status || "assumed",
+        requirement_refs: Array.isArray(n.requirement_refs) ? n.requirement_refs : [],
+        evidence_refs: Array.isArray(n.evidence_refs) ? n.evidence_refs : [],
+        dependencies: Array.isArray(n.dependencies) ? n.dependencies : [],
+      })),
+      edges: Array.isArray(wf.edges) ? wf.edges : [],
+      decision_branches: Array.isArray(wf.decision_branches) ? wf.decision_branches : [],
+    }));
+  if (normalizedWorkflows.length === 0) return null;
+  const categories =
+    Array.isArray(raw.categories) && raw.categories.length > 0
+      ? raw.categories
+      : normalizedWorkflows.map((wf) => ({
+          category: wf.category,
+          label: wf.title,
+          supported: true,
+          reason: "",
+        }));
+  return {
+    ...raw,
+    workflows: normalizedWorkflows,
+    categories,
+    validation_notes: Array.isArray(raw.validation_notes) ? raw.validation_notes : [],
+  };
+}
+
 export function loadCachedWorkflowBundle(
   analysisOrText: AnalysisResult | string
 ): StoredWorkflowBundle | null {
@@ -134,10 +174,7 @@ export function loadCachedWorkflowBundle(
     const raw = window.localStorage.getItem(key);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as StoredWorkflowBundle;
-    if (!parsed || !Array.isArray(parsed.workflows) || parsed.workflows.length === 0) {
-      return null;
-    }
-    return parsed;
+    return normalizeWorkflowBundle(parsed);
   } catch {
     return null;
   }
@@ -176,8 +213,23 @@ export function loadSavedWorkspaceSnapshot(): SavedWorkspaceSnapshot | null {
     const raw = window.localStorage.getItem(SAVED_WORKSPACE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as SavedWorkspaceSnapshot;
-    if (!parsed?.analysis?.original_request || !parsed.brief) return null;
-    return parsed;
+    const a = parsed?.analysis;
+    if (
+      !a?.original_request ||
+      !parsed?.brief ||
+      !Array.isArray(a.confirmed_requirements) ||
+      !Array.isArray(a.unclear_statements) ||
+      !Array.isArray(a.missing_information) ||
+      !Array.isArray(a.pending_decisions) ||
+      !Array.isArray(a.evidence)
+    ) {
+      return null;
+    }
+    return {
+      ...parsed,
+      deliverables: Array.isArray(parsed.deliverables) ? parsed.deliverables : [],
+      questions: Array.isArray(parsed.questions) ? parsed.questions : [],
+    };
   } catch {
     return null;
   }
@@ -224,41 +276,57 @@ export function computeWorkflowLayout(
     return nodes;
   }
 
-  const graph = new dagre.graphlib.Graph();
-  graph.setGraph({
-    rankdir: "TB",
-    nodesep: 68,
-    ranksep: 88,
-    edgesep: 32,
-    marginx: 32,
-    marginy: 32,
-  });
-  graph.setDefaultEdgeLabel(() => ({}));
+  try {
+    const graph = new dagre.graphlib.Graph();
+    graph.setGraph({
+      rankdir: "TB",
+      nodesep: 68,
+      ranksep: 88,
+      edgesep: 32,
+      marginx: 32,
+      marginy: 32,
+    });
+    graph.setDefaultEdgeLabel(() => ({}));
 
-  const nodeIds = new Set(nodes.map((n) => n.id));
-  for (const node of nodes) {
-    const dims = getNodeDimensions(node);
-    graph.setNode(node.id, { width: dims.width, height: dims.height });
-  }
-
-  for (const edge of edges) {
-    if (nodeIds.has(edge.source) && nodeIds.has(edge.target) && edge.source !== edge.target) {
-      graph.setEdge(edge.source, edge.target);
+    const nodeIds = new Set(nodes.map((n) => n.id));
+    for (const node of nodes) {
+      const dims = getNodeDimensions(node);
+      graph.setNode(node.id, { width: dims.width, height: dims.height });
     }
-  }
 
-  dagre.layout(graph);
+    for (const edge of edges) {
+      if (nodeIds.has(edge.source) && nodeIds.has(edge.target) && edge.source !== edge.target) {
+        graph.setEdge(edge.source, edge.target);
+      }
+    }
 
-  return nodes.map((node) => {
-    const dims = getNodeDimensions(node);
-    const positioned = graph.node(node.id);
-    const x = positioned ? Math.round(positioned.x - dims.width / 2) : 60;
-    const y = positioned ? Math.round(positioned.y - dims.height / 2) : 40;
-    return {
+    dagre.layout(graph);
+
+    return nodes.map((node, index) => {
+      const dims = getNodeDimensions(node);
+      const positioned = graph.node(node.id);
+      const x =
+        positioned && Number.isFinite(positioned.x)
+          ? Math.round(positioned.x - dims.width / 2)
+          : 60 + (index % 2) * 280;
+      const y =
+        positioned && Number.isFinite(positioned.y)
+          ? Math.round(positioned.y - dims.height / 2)
+          : 40 + Math.floor(index / 2) * 160;
+      return {
+        ...node,
+        position: { x, y },
+      };
+    });
+  } catch {
+    return nodes.map((node, index) => ({
       ...node,
-      position: { x, y },
-    };
-  });
+      position: {
+        x: 60 + (index % 2) * 290,
+        y: 40 + Math.floor(index / 2) * 160,
+      },
+    }));
+  }
 }
 
 export function deriveNodeDependencies(

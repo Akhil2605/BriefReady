@@ -88,7 +88,7 @@ Rules:
 1. Generate workflows ONLY for the requested supported category IDs. Do NOT emit unsupported categories.
 2. Stay 100% faithful to original_request and the provided confirmed/unclear/missing/pending items. NEVER invent industries, features, timelines, or technologies absent from the request.
 3. Each workflow must contain 4 to 10 concise nodes (strictly at most 25) using types: "start", "process", "decision", "end", with unique node IDs.
-4. Every workflow MUST have exact 1 "start" node, at least 1 "end" node, zero orphan/disconnected nodes, and all edges pointing only to existing node IDs.
+4. Every workflow MUST have exact 1 "start" node, at least 1 "end" node, zero orphan/disconnected nodes, and all edges pointing only to existing, distinct node IDs (NEVER create self-loops where source == target).
 5. Every "decision" node MUST have exact 2 outgoing edges: one with branch="yes" (label starting "Yes") and one with branch="no" (label starting "No").
 6. EVERY node (including start and end) MUST reference at least one real item ID (e.g. req-1, unc-1, mis-1, dec-1) in requirement_refs and exact verbatim quotes from original_request in evidence_refs when available. Do NOT output status; status is computed by Python."""
 
