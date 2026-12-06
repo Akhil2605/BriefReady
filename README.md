@@ -20,7 +20,7 @@ BriefReady is an AI-powered project brief review platform that transforms vague 
 ## Technology Stack
 
 | Layer | Technologies |
-|---|---|
+
 | Frontend | React 19, TypeScript, Vite, Tailwind CSS v4 |
 | Backend | Python 3, Flask 3, Pydantic v2 |
 | AI | Google Gemini API (`gemini-3.5-flash-lite`) |
@@ -69,11 +69,7 @@ Create a `.env` file using `.env.example` and configure your Gemini API key.
 ## Project
 
 **Hackathon:** CodeCrafters India 2026 – Round 2
-
 **Project:** BriefReady
-
 **Core Principle:** Never turn assumptions into confirmed requirements.
-
 ---
-
 *Built to help teams understand what is known, what is missing and what needs approval before development begins.*
