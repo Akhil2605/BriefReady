@@ -70,6 +70,3 @@ Create a `.env` file using `.env.example` and configure your Gemini API key.
 
 **Hackathon:** CodeCrafters India 2026 – Round 2
 **Project:** BriefReady
-**Core Principle:** Never turn assumptions into confirmed requirements.
----
-*Built to help teams understand what is known, what is missing and what needs approval before development begins.*
