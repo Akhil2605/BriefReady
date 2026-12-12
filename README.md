@@ -66,7 +66,3 @@ Create a `.env` file using `.env.example` and configure your Gemini API key.
 - Rule-based fallback analysis is available when AI processing is unavailable.
 - Generated content remains subject to human review.
 
-## Project
-
-**Hackathon:** CodeCrafters India 2026 – Round 2
-**Project:** BriefReady
